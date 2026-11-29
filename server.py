@@ -167,7 +167,24 @@ class Handler(BaseHTTPRequestHandler):
             api_key = os.environ.get("GEMINI_API_KEY","").strip()
             if not api_key:
                 return self.error(503,"Photo scanning is off. Add a free Gemini API key as GEMINI_API_KEY on the server and restart it.")
-            return self.reply(200,ocr.read_delivery_order(image,api_key,app.catalog["items"]))
+            return self.reply(200,ocr.read_delivery_order(image,api_key,app.catalog["items"],app.store.aliases()))
+        if action == ("POST","/api/aliases"):
+            data = self.body()
+            entries = data.get("aliases")
+            if not isinstance(entries,list) or len(entries) > 500:
+                raise ValueError("Send up to 500 learned names at a time.")
+            known = {item["id"] for item in app.catalog["items"]}
+            pairs = []
+            for entry in entries:
+                if not isinstance(entry,dict):
+                    raise ValueError("Each learned name needs a printed name and a workbook item.")
+                name = ocr.normalize_name(entry.get("name"))
+                sku = entry.get("sku")
+                if not name or sku not in known:
+                    raise ValueError("Each learned name needs a printed name and a workbook item.")
+                pairs.append((name,sku))
+            app.store.learn_aliases(pairs)
+            return self.reply(200,{"saved":len(pairs)})
         if path.path in ("/api/state","/api/export"):
             outlet,month = self.period({k:v[0] for k,v in parse_qs(path.query).items()})
             if action == ("PUT","/api/state"):

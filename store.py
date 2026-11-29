@@ -24,6 +24,7 @@ class Store:
                 "CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expires BIGINT NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS periods (outlet TEXT NOT NULL, month TEXT NOT NULL, version INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(outlet,month))",
                 "CREATE TABLE IF NOT EXISTS revisions (outlet TEXT NOT NULL, month TEXT NOT NULL, version INTEGER NOT NULL, at_time BIGINT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(outlet,month,version))",
+                "CREATE TABLE IF NOT EXISTS aliases (name TEXT PRIMARY KEY, sku TEXT NOT NULL, updated BIGINT NOT NULL)",
             ):
                 db(statement)
 
@@ -45,6 +46,17 @@ class Store:
     def initialized(self):
         with self.connect() as db:
             return bool(db("SELECT id FROM owner WHERE id=1").fetchone())
+
+    def aliases(self):
+        """Saved printed-name -> workbook item mappings, learned from corrections."""
+        with self.connect() as db:
+            return {row[0]: row[1] for row in db("SELECT name,sku FROM aliases").fetchall()}
+
+    def learn_aliases(self, pairs):
+        with self.connect() as db:
+            now = int(time.time())
+            for name, sku in pairs:
+                db("INSERT INTO aliases VALUES (?,?,?) ON CONFLICT(name) DO UPDATE SET sku=excluded.sku,updated=excluded.updated", (name, sku, now))
 
     def setup(self, password):
         if not isinstance(password, str) or not 12 <= len(password) <= 256:

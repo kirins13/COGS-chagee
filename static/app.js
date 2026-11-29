@@ -330,6 +330,7 @@ async function scanPhoto(file) {
       showNotice('No items found on this photo. Take a clearer, straight photo of the delivery order.');
       return;
     }
+    for (const line of result.lines) line.suggestedSku = line.sku || null;
     scanResult = result;
     clearNotice();
     resetFilters(); render();
@@ -350,13 +351,13 @@ function renderScanReview(screen) {
   const itemOptions = [['','Choose item'],...catalog.items.map(item => [item.id,item.name + ' · ' + item.unit])];
   for (const line of result.lines) {
     const note = paragraph('');
-    const itemSelect = select(itemOptions,line.sku || '',value => {line.sku = value || null;refreshLine();});
+    const itemSelect = select(itemOptions,line.sku || '',value => {line.sku = value || null;line.learned = false;refreshLine();});
     const qty = field('input',{type:'number',min:'0',step:'any',inputmode:'decimal',value:line.quantity ?? ''});
     qty.addEventListener('input',() => {line.quantity = qty.value === '' ? null : qty.valueAsNumber;});
     function refreshLine() {
       const item = catalog.items.find(i => i.id === line.sku);
       const printed = [line.name,line.quantity != null ? num(line.quantity) + ' ' + (line.unit || '') : null,line.unitPrice != null ? '@ ' + money(line.unitPrice) : null].filter(Boolean).join(' · ');
-      note.textContent = 'As printed: ' + printed + (item ? ' — Workbook: ' + money(item.purchasePrice) + ' / ' + item.unit + (line.unitPrice != null && Math.abs(item.purchasePrice - line.unitPrice) > 0.01 ? ' (price differs — check the quantity unit)' : '') : ' — No workbook match; choose the item.');
+      note.textContent = 'As printed: ' + printed + (item ? ' — Workbook: ' + money(item.purchasePrice) + ' / ' + item.unit + (line.learned ? ' (learned from your earlier correction)' : '') + (line.unitPrice != null && Math.abs(item.purchasePrice - line.unitPrice) > 0.01 ? ' (price differs — check the quantity unit)' : '') : ' — No workbook match; choose the item.');
     }
     refreshLine();
     panel.append(field('div',{class:'item'},field('div',{class:'qty-fields'},label('Workbook item',itemSelect),label('Quantity received',qty)),note));
@@ -370,9 +371,14 @@ function renderScanReview(screen) {
       }
       if (!Object.keys(items).length) {showNotice('Choose a workbook item and a quantity above zero for at least one line.');return;}
       if (!date.validity.valid) {date.reportValidity();return;}
+      const learned = [];
+      for (const line of result.lines) {
+        if (line.sku && line.name && line.sku !== line.suggestedSku) learned.push({name:line.name,sku:line.sku});
+      }
       state.purchases.push({date:date.value,soNumber:so.value.trim(),reference:so.value.trim(),items});
       docIndex = state.purchases.length - 1;
       scanResult = null;
+      if (learned.length) api('/api/aliases','POST',{aliases:learned}).catch(() => {});
       resetFilters();touch();render();
     },'primary'),
     button('Discard scan',() => {scanResult = null;render();})));

@@ -123,27 +123,32 @@ def call_gemini(api_key, mime, raw):
         raise ValueError("Gemini returned an unreadable answer. Try a clearer photo.")
 
 
-def _normalize(text):
+def normalize_name(text):
     return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
 
 
-def match_item(name, items):
-    """Best workbook item for a printed DO line name, or (None, 0)."""
-    target = _normalize(name)
+def match_item(name, items, aliases=None):
+    """Best workbook item for a printed DO line name, or (None, 0, False).
+
+    A saved alias from an earlier correction always wins over a fresh guess.
+    """
+    target = normalize_name(name)
     if not target:
-        return None, 0
+        return None, 0, False
+    if aliases and target in aliases:
+        return aliases[target], 1.0, True
     best, best_score = None, 0
     for item in items:
-        for candidate in (_normalize(item.get("name")), _normalize(item.get("name") + " " + item.get("spec", ""))):
+        for candidate in (normalize_name(item.get("name")), normalize_name(item.get("name") + " " + item.get("spec", ""))):
             if not candidate:
                 continue
             score = difflib.SequenceMatcher(None, target, candidate).ratio()
             if score > best_score:
                 best, best_score = item["id"], score
-    return (best, round(best_score, 2)) if best_score >= 0.5 else (None, round(best_score, 2))
+    return (best, round(best_score, 2), False) if best_score >= 0.5 else (None, round(best_score, 2), False)
 
 
-def read_delivery_order(data_url, api_key, items):
+def read_delivery_order(data_url, api_key, items, aliases=None):
     mime, raw = decode_image(data_url)
     parsed = call_gemini(api_key, mime, raw)
     if not isinstance(parsed, dict):
@@ -156,7 +161,7 @@ def read_delivery_order(data_url, api_key, items):
         quantity = _number(entry.get("quantity"))
         if not name or quantity is None:
             continue
-        sku, score = match_item(name, items)
+        sku, score, learned = match_item(name, items, aliases)
         lines.append({
             "name": name,
             "quantity": quantity,
@@ -165,6 +170,7 @@ def read_delivery_order(data_url, api_key, items):
             "amount": _number(entry.get("amount")),
             "sku": sku,
             "matchScore": score,
+            "learned": learned,
         })
     date = _text(parsed.get("date"), 10)
     return {
