@@ -204,11 +204,12 @@ def calculate(template,state):
             raise ValueError("Delivery date must be in the selected month.")
         received=date.fromisoformat(date_text)
         ref=text_value(doc.get("reference","") or "","Document reference",128)
+        # Older orders used the single reference field for the workbook's SO row.
+        so_number=text_value(doc.get("soNumber",ref),"SO number",128).strip()
         col=get_column_letter(k)
         for n in (5,118,130,137):
             edits[DO][col+str(n)]=received
-            if ref:
-                edits[DO][col+str(n-1)]=ref
+            edits[DO][col+str(n-1)]=so_number or None
         for sku,v in mapping(doc.get("items",{}),"Delivery quantities").items():
             if sku not in inventory:
                 raise ValueError("Unknown purchase item.")

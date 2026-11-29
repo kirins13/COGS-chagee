@@ -252,13 +252,15 @@ function renderMovements() {
 function renderPurchases(screen) {
   const docs = state.purchases;
   const create = editButton('Add delivery order',() => {
-    docs.push({date:defaultDate(),items:{}});
+    docs.push({date:defaultDate(),soNumber:'',items:{}});
     docIndex = docs.length - 1;
     resetFilters();touch();render();
   });
   create.disabled = !!state.locked || docs.length >= 10;
   const pickerLine = field('div',{class:'actionline block'});
-  if (docs.length) pickerLine.append(label('Delivery order',select(docs.map((d,i) => [i,'DO ' + (i+1) + ' · ' + (d.reference || d.date)]),docIndex,index => {docIndex=Number(index);resetFilters();render();})));
+  const orderLabel = (d,i) => 'DO ' + (i+1) + ' · ' + (d.soNumber ? 'SO ' + d.soNumber : d.reference || d.date);
+  const picker = select(docs.map((d,i) => [i,orderLabel(d,i)]),docIndex,index => {docIndex=Number(index);resetFilters();render();});
+  if (docs.length) pickerLine.append(label('Delivery order',picker));
   pickerLine.append(create); screen.append(pickerLine);
   if (!docs.length) {screen.append(paragraph('Add a delivery order to record the quantities received.','empty'));return;}
   const doc = docs[docIndex];
@@ -268,10 +270,17 @@ function renderPurchases(screen) {
     if (!date.validity.valid) {date.reportValidity();return;}
     doc.date=date.value;touch(); render();
   });
+  const so = field('input',{type:'text',value:doc.soNumber || '',placeholder:'Enter SO number',maxlength:128,autocomplete:'off'});
+  so.disabled = !!state.locked;
+  so.addEventListener('input',() => {
+    doc.soNumber = so.value.trim();
+    picker.options[docIndex].text = orderLabel(doc,docIndex);
+    touch();
+  });
   const ref = field('input',{type:'text',value:doc.reference || '',placeholder:'Optional',maxlength:100});
   ref.disabled = !!state.locked;
-  ref.addEventListener('change',() => {setKey(doc,'reference',ref.value.trim());touch();render();});
-  screen.append(field('div',{class:'twocol block'},label('Date received',date),label('DO reference',ref)));
+  ref.addEventListener('input',() => {setKey(doc,'reference',ref.value.trim());picker.options[docIndex].text=orderLabel(doc,docIndex);touch();});
+  screen.append(field('div',{class:'twocol block'},label('Date received',date),label('SO number',so),label('DO reference',ref)));
   const valueLabel = field('strong',{class:'amount'});
   const refresh = () => {
     const total = catalog.items.reduce((sum,it) => sum + (doc.items[it.id] || 0) * it.purchasePrice,0);
