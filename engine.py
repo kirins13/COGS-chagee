@@ -197,6 +197,10 @@ def calculate(template,state):
             caches[sheet]["J"+str(item["row"])]=converted
             caches[sheet]["K"+str(item["row"])]=cost
     doc_values=defaultdict(float)
+    category_starts={}
+    for item in inventory.values():
+        category=item["category"]
+        category_starts[category]=min(category_starts.get(category,item["doRow"]),item["doRow"])
     for k,doc in enumerate(records(state.get("purchases",[]),"Monthly purchase documents",10),7):
         mapping(doc,"Purchase")
         date_text=doc.get("date")
@@ -207,18 +211,31 @@ def calculate(template,state):
         # Older orders used the single reference field for the workbook's SO row.
         so_number=text_value(doc.get("soNumber",ref),"SO number",128).strip()
         col=get_column_letter(k)
-        for n in (5,118,130,137):
-            edits[DO][col+str(n)]=received
-            edits[DO][col+str(n-1)]=so_number or None
+        entered_categories=set()
         for sku,v in mapping(doc.get("items",{}),"Delivery quantities").items():
             if sku not in inventory:
                 raise ValueError("Unknown purchase item.")
             item=inventory[sku]
             qty=number(v,"Received quantity")
+            entered_categories.add(item["category"])
             cost=qty*item["purchasePrice"]
             lines[item["category"]]["purchases"]+=cost
             edits[DO][col+str(item["doRow"])]=qty
             doc_values[item["doRow"]]+=cost
+        for category in entered_categories:
+            start=category_starts[category]
+            if start in (6,119,131):
+                edits[DO][col+str(start-2)]=so_number or None
+                edits[DO][col+str(start-1)]=received
+            else:
+                # These categories share one header in the original template.
+                # Keep item rows/formulas in place and label the actual category.
+                details_col=get_column_letter(k+12)
+                edits[DO]["R"+str(start)]="SO number"
+                edits[DO]["R"+str(start+1)]="Date received"
+                edits[DO][details_col+"137"]="DO "+str(k-6)+" ("+col+")"
+                edits[DO][details_col+str(start)]=so_number or None
+                edits[DO][details_col+str(start+1)]=received
     caches[DO].update({"Q"+str(n):v for n,v in doc_values.items()})
     complete_waste=0
     for key,sheet in (("rawWaste",RAW),("completedWaste",FINISHED)):
@@ -297,6 +314,14 @@ def report(template,state):
 
 def patch_sheet(data, values, caches, daily_divisor=None):
     root=ET.fromstring(data)
+    if any(re.fullmatch(r"R\d+", ref) for ref in values):
+        root.find(XML+"dimension").set("ref","A2:AB254")
+        columns=root.find(XML+"cols")
+        tail=columns.find(f"{XML}col[@min='18']")
+        if tail is not None:
+            tail.set("min","29")
+            columns.insert(columns.index(tail), ET.Element(XML+"col",
+                           min="18",max="28",width="23",customWidth="1",style=tail.get("style","0")))
     sheet_data=root.find(XML+"sheetData")
     rows={int(row.get("r")):row for row in sheet_data}
     def cell_at(ref):
