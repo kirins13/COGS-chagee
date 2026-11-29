@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+private/
+*.xlsx
+*.sqlite*
+*.pem
+*.key
+__pycache__/
+.venv/
+.pytest_cache/
