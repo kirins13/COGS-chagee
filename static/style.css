@@ -5,3 +5,30 @@ label{display:grid;gap:5px;font-size:.86rem;font-weight:600;color:var(--muted);m
 @media(max-width:510px){main{padding:11px 14px 44px}.mast-inner{padding:0 15px}.context{grid-template-columns:minmax(0,1fr) minmax(126px,.65fr);gap:8px}.filter{grid-template-columns:1fr}.item{padding:13px}.title-line{align-items:start;gap:3px}.title-line h1{flex:1;min-width:165px}#save-status{padding-top:4px}.qty-fields{grid-template-columns:repeat(auto-fit,minmax(70px,1fr))}#tabs{gap:4px}#tabs button{flex:1;padding:8px 3px}.amount{font-size:.92rem}.twocol{gap:8px}}
 
 @supports(padding:env(safe-area-inset-top)){.mast{padding-top:env(safe-area-inset-top)}body{padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)}main{padding-bottom:calc(44px + env(safe-area-inset-bottom))}}
+
+@media (max-width: 640px) {
+  .actionline {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
+    gap: 10px;
+  }
+  .actionline > label { grid-column: 1 / -1; }
+  .actionline > button { min-width: 0; padding-inline: 8px; }
+  .actionline + .twocol,
+  #screen .twocol.block:has(input[type="date"]) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  #screen input[type="date"] {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    appearance: none;
+    -webkit-appearance: none;
+  }
+  #screen input[type="date"]::-webkit-date-and-time-value { text-align: left; }
+}
+@media (max-width: 360px) {
+  .actionline { grid-template-columns: minmax(0, 1fr); }
+}
