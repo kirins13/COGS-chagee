@@ -1,0 +1,18 @@
+{
+  "id": "/",
+  "name": "Outlet Stock",
+  "short_name": "Outlet Stock",
+  "lang": "en",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f4f8fa",
+  "theme_color": "#123947",
+  "icons": [
+    {
+      "src": "/static/outlet-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}

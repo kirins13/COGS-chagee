@@ -4,6 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#123947">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/outlet-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Outlet Stock">
   <title>Outlet Stock</title>
   <link rel="stylesheet" href="/static/style.css">
   <script defer src="/static/app.js"></script>
@@ -12,7 +16,7 @@
   <header class="mast"><div class="mast-inner"><div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>Outlet Stock</div><button id="logout" type="button" hidden>Sign out</button></div></header>
   <main>
     <div id="notice" role="alert" hidden></div>
-    <p id="boot" role="status">Opening workspace…</p>
+    <p id="boot" role="status">Opening workspaceâ€¦</p>
     <section id="login" class="auth" hidden>
       <div class="auth-title"><h1>Open your stock book</h1><p>Sign in to count stock and manage outlet records.</p></div>
       <form id="login-form"><label>Workspace password<input name="password" type="password" autocomplete="current-password" required></label><button class="primary" type="submit">Sign in</button></form>

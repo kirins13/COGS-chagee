@@ -117,6 +117,8 @@ class Handler(BaseHTTPRequestHandler):
             if origin and origin != (app.origin if host not in local_hosts else "http://" + host):
                 return self.error(403,"Request origin does not match.")
         assets = {"/":("index.html","text/html; charset=utf-8"),"/static/app.js":("app.js","text/javascript"),"/static/style.css":("style.css","text/css")}
+        assets["/manifest.webmanifest"] = ("manifest.webmanifest", "application/manifest+json")
+        assets["/static/outlet-icon.png"] = ("outlet-icon.png", "image/png")
         if self.command == "GET" and path.path in assets:
             name, mime = assets[path.path]
             file = ROOT / "static" / name
