@@ -22,6 +22,7 @@ from openpyxl.utils import get_column_letter, column_index_from_string
 from openpyxl.utils.datetime import to_excel
 
 EOM = "EOM Inventory"
+ACTIVE_OUTLET = "CHAGEE MY BOND SQUARE"
 DO = "Purchase (DO)"
 RAW = "Wastage (Raw Mat)"
 FINISHED = "Wastage (Completed Waste)"
@@ -93,8 +94,10 @@ def _catalog(path, size, modified):
             doc_row, doc_price = purchase[str(sku)]
             items.append(dict(id=str(sku),name=name.strip(),spec=spec or "",unit=unit,category=CATEGORY[group],
                               price=p[0],purchasePrice=doc_price,fields=fields(r[9],spec,unit),row=n,doRow=doc_row))
-        result = dict(items=items, categories=list(CATEGORY.values()),
-                      outlets=[r[0] for r in cached["list"].iter_rows(min_row=5,min_col=2,max_col=2,values_only=True) if r[0]])
+        listed = cached["list"].iter_rows(min_row=5,min_col=2,max_col=2,values_only=True)
+        if not any(name == ACTIVE_OUTLET for (name,) in listed):
+            raise ValueError("The template is missing " + ACTIVE_OUTLET)
+        result = dict(items=items, categories=list(CATEGORY.values()), outlets=[ACTIVE_OUTLET])
         for key,sheet,last in (("rawWaste",RAW,71),("completedWaste",FINISHED,189)):
             entries=[]
             for n,row in enumerate(cached[sheet].iter_rows(min_row=3,max_row=last,max_col=5,values_only=True),3):
@@ -375,6 +378,7 @@ def patch_sheet(data, values, caches, daily_divisor=None):
 
 
 def export(template,state):
+    state = {"outlet": ACTIVE_OUTLET, **state}
     _,values,caches,days=calculate(template,state)
     output=io.BytesIO()
     with zipfile.ZipFile(template) as original, zipfile.ZipFile(output,"w") as result:
@@ -383,6 +387,13 @@ def export(template,state):
             match=re.fullmatch(r"xl/worksheets/sheet([1-9]).xml",info.filename)
             if match:
                 sheet=SHEETS[int(match.group(1))-1]
+                if sheet=="list":
+                    listing=ET.fromstring(data)
+                    for cell in listing.iter(XML+"c"):
+                        address=cell.get("r","")
+                        if re.fullmatch(r"B\d+",address) and int(address[1:])>=5:
+                            values[sheet][address]=None
+                    values[sheet]["B5"]=ACTIVE_OUTLET
                 if values[sheet] or caches[sheet]:
                     data=patch_sheet(data,values[sheet],caches[sheet],days if sheet=="COGS" else None)
             elif info.filename=="xl/workbook.xml":
