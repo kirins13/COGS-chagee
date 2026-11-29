@@ -261,11 +261,15 @@ function renderPurchases(screen) {
   photo.addEventListener('change',() => { if (photo.files.length) scanPhoto(photo.files[0]); photo.value=''; });
   const scanBtn = editButton('Scan DO photo',() => photo.click());
   scanBtn.disabled = !!state.locked || docs.length >= 10;
+  const pdf = field('input',{type:'file',accept:'.pdf,application/pdf',hidden:''});
+  pdf.addEventListener('change',() => { if (pdf.files.length) scanPhoto(pdf.files[0],true); pdf.value=''; });
+  const upload = editButton('Upload DO PDF',() => pdf.click());
+  upload.disabled = scanBtn.disabled;
   const pickerLine = field('div',{class:'actionline block'});
   const orderLabel = (d,i) => 'DO ' + (i+1) + ' · ' + (d.soNumber ? 'SO ' + d.soNumber : d.reference || d.date);
   const picker = select(docs.map((d,i) => [i,orderLabel(d,i)]),docIndex,index => {docIndex=Number(index);resetFilters();render();});
   if (docs.length) pickerLine.append(label('Delivery order',picker));
-  pickerLine.append(create,scanBtn,photo); screen.append(pickerLine);
+  pickerLine.append(create,scanBtn,upload,photo,pdf); screen.append(pickerLine);
   if (scanResult) renderScanReview(screen);
   if (!docs.length) {screen.append(paragraph('Add a delivery order to record the quantities received.','empty'));return;}
   const doc = docs[docIndex];
@@ -321,13 +325,22 @@ async function readPhoto(file) {
     });
   }
 }
-async function scanPhoto(file) {
-  showNotice('Reading photo…');
+async function scanPhoto(file,isPdf=false) {
+  const period = state;
+  showNotice(isPdf ? 'Reading PDF…' : 'Reading photo…');
   try {
-    const image = await readPhoto(file);
+    if (isPdf && (!file.size || file.size > 5*1024*1024)) throw new Error('Choose a PDF up to 5 MB.');
+    const image = isPdf ? await new Promise((resolve,reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error('Could not read this PDF. Choose the file again.'));
+      reader.readAsDataURL(file.slice(0,file.size,'application/pdf'));
+    }) : await readPhoto(file);
+    if (state !== period) return;
     const result = await api('/api/ocr-do','POST',{image,month:state.month});
+    if (state !== period) return;
     if (!result.lines?.length) {
-      showNotice('No items found on this photo. Take a clearer, straight photo of the delivery order.');
+      showNotice('No delivery items found. Choose a clearer copy of the delivery order.');
       return;
     }
     for (const line of result.lines) line.suggestedSku = line.sku || null;

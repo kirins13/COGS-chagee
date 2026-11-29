@@ -1,23 +1,23 @@
 """Read a delivery-order photo with the Gemini API and match its lines to the workbook catalog.
 
-No new dependencies: the call uses the standard library only. The API key stays
+The API key stays
 on the server (GEMINI_API_KEY) and is never sent to the browser.
 """
 import base64
 import difflib
 import json
 import re
-import urllib.error
-import urllib.request
+import requests
 
 MODEL = "gemini-3-flash-preview"
 ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % MODEL
 MAX_IMAGE_BYTES = 1_500_000
+MAX_PDF_BYTES = 5 * 1024 * 1024
 MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
 DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 PROMPT = (
-    "Read this delivery order photo. Return only the delivery details as JSON: "
+    "Read all pages of this delivery order. Return only the delivery details as JSON: "
     "the supplier name, the delivery order or DO number, the delivery date as YYYY-MM-DD, "
     "and every delivered item line with its name exactly as printed, quantity as a number, "
     "unit as printed, unit price as a number, and line amount as a number. "
@@ -73,15 +73,20 @@ def _text(value, maximum=128):
 
 
 def decode_image(data_url):
-    match = re.fullmatch(r"data:(image/jpeg|image/png|image/webp);base64,([A-Za-z0-9+/=]+)", data_url or "")
+    if not isinstance(data_url,str):
+        raise ValueError("Choose a delivery order photo or PDF.")
+    match = re.fullmatch(r"data:(image/jpeg|image/png|image/webp|application/pdf);base64,([A-Za-z0-9+/=]+)", data_url)
     if not match:
-        raise ValueError("Send the photo as a JPEG, PNG or WebP image.")
+        raise ValueError("Choose a PDF, JPEG, PNG or WebP file.")
     mime, payload = match.groups()
     try:
         raw = base64.b64decode(payload, validate=True)
     except ValueError:
         raise ValueError("The photo could not be read. Try taking it again.")
-    if not raw or len(raw) > MAX_IMAGE_BYTES:
+    if mime == "application/pdf":
+        if len(raw) > MAX_PDF_BYTES or not raw.startswith(b"%PDF-"):
+            raise ValueError("Choose a valid PDF up to 5 MB.")
+    elif not raw or len(raw) > MAX_IMAGE_BYTES:
         raise ValueError("The photo is too large. Take it again closer to the page so the text is clear.")
     return mime, raw
 
@@ -96,26 +101,18 @@ def call_gemini(api_key, mime, raw):
         }],
         "generationConfig": {"responseMimeType": "application/json", "responseSchema": SCHEMA},
     }
-    request = urllib.request.Request(
-        ENDPOINT,
-        data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
-        method="POST",
-    )
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
-            payload = json.loads(response.read())
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:500]
-        if exc.code == 400:
-            raise ValueError("The Gemini API key was rejected. Check GEMINI_API_KEY on the server.")
-        if exc.code == 429:
-            raise ValueError("The free Gemini limit was reached. Try again later.")
-        if exc.code in (401, 403):
-            raise ValueError("The Gemini API key is not allowed to use this model. Check GEMINI_API_KEY on the server.")
-        raise ValueError("Gemini could not read the photo (%s). %s" % (exc.code, detail))
-    except (urllib.error.URLError, TimeoutError):
-        raise ValueError("Could not reach Gemini. Check the server connection and try again.")
+        response = requests.post(ENDPOINT, json=body, headers={"x-goog-api-key": api_key},
+                                 timeout=(10,60), allow_redirects=False)
+        if response.status_code == 429:
+            raise ValueError("The Gemini rate limit was reached. Try again later.")
+        if response.status_code in (401,403):
+            raise ValueError("The scan service could not authenticate. Check the server API key.")
+        if response.status_code != 200:
+            raise ValueError(f"Gemini could not process this delivery order (HTTP {response.status_code}).")
+        payload = response.json()
+    except requests.RequestException:
+        raise ValueError("Could not reach Gemini. Try again later.")
     try:
         text = payload["candidates"][0]["content"]["parts"][0]["text"]
         return json.loads(text)

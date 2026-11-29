@@ -85,11 +85,11 @@ class Handler(BaseHTTPRequestHandler):
         secure = "; Secure" if self.server.origin else ""
         return {"Set-Cookie":f"outlet_session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}{secure}"}
 
-    def body(self):
+    def body(self, maximum=MAX_BODY):
         if self.headers.get_content_type() != "application/json":
             raise ValueError("Expected a JSON request.")
         size = int(self.headers.get("Content-Length","0"))
-        if not 0 < size <= MAX_BODY:
+        if not 0 < size <= maximum:
             raise ValueError("Request is empty or too large.")
         data = json.loads(self.rfile.read(size),parse_constant=lambda _: None)
         if not isinstance(data,dict):
@@ -159,7 +159,7 @@ class Handler(BaseHTTPRequestHandler):
             self.period(state)
             return self.reply(200,engine.report(app.template,state))
         if action == ("POST","/api/ocr-do"):
-            data = self.body()
+            data = self.body(maximum=4*((ocr.MAX_PDF_BYTES+2)//3)+1024)
             image = data.get("image")
             month = data.get("month")
             if not isinstance(month,str) or not re.fullmatch(r"20[0-9]{2}-(0[1-9]|1[0-2])",month):
