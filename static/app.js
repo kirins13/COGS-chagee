@@ -1,0 +1,415 @@
+'use strict';
+
+const byId = id => document.getElementById(id);
+const field = (tag, attrs = {}, ...children) => {
+  const el = document.createElement(tag);
+  for (const [key, val] of Object.entries(attrs)) {
+    if (key.startsWith('on')) el.addEventListener(key.slice(2), val);
+    else if (key === 'class') el.className = val;
+    else if (val !== null && val !== undefined) el.setAttribute(key, String(val));
+  }
+  el.append(...children);
+  return el;
+};
+const label = (text, input) => field('label', {}, text, input);
+const button = (text, click, style = '') => field('button', {type:'button',class:style,onclick:click}, text);
+const paragraph = (text, style = 'hint') => field('p', {class:style}, text);
+const heading = (text, level = 'h2') => field(level, {}, text);
+const money = value => value == null ? '—' : 'RM ' + Number(value).toLocaleString('en-MY',{minimumFractionDigits:2,maximumFractionDigits:2});
+const num = value => value == null ? '—' : Number(value).toLocaleString('en-MY',{maximumFractionDigits:4});
+const percent = value => value == null ? '—' : Number(value).toFixed(2) + '%';
+const stat = (name, value) => field('div',{class:'stat-line'},field('dt',{},name),field('dd',{},value));
+const fold = (title, ...els) => field('details',{},field('summary',{},title),field('div',{class:'pad'},...els));
+function select(options, selected, change) {
+  const node = field('select');
+  for (const option of options) {
+    const [value,text] = Array.isArray(option) ? option : [option,option];
+    node.add(new Option(text, value, false, String(value) === String(selected)));
+  }
+  if (change) node.addEventListener('change', () => change(node.value));
+  return node;
+}
+function quantity(name, value, change) {
+  const input = field('input',{type:'number',min:'0',step:'any',inputmode:'decimal',placeholder:'—','aria-label':name});
+  input.disabled = !!state.locked;
+  input.value = value ?? '';
+  input.addEventListener('input', () => {
+    if (!input.validity.valid || (input.value && !Number.isFinite(input.valueAsNumber))) {
+      showNotice('Enter a number of zero or more. Your previous valid amount is retained.');
+      return;
+    }
+    clearNotice();
+    change(input.value === '' ? null : input.valueAsNumber);
+  });
+  return input;
+}
+function setKey(obj,key,value) {
+  if (value == null || value === '') delete obj[key];
+  else obj[key] = value;
+}
+async function api(url, method = 'GET', body) {
+  const options = {method, credentials:'same-origin',cache:'no-store'};
+  if (method !== 'GET') options.headers = {'Content-Type':'application/json'};
+  if (body !== undefined) options.body = JSON.stringify(body);
+  const res = await fetch(url, options);
+  if (!res.ok) {
+    const message = await res.json().catch(() => ({}));
+    const error = new Error(message.error || 'Request failed (' + res.status + ').');
+    error.status = res.status;
+    throw error;
+  }
+  return res.status === 204 ? {} : res.json();
+}
+let catalog, state, version = 0, tab = 'counts', movement = 'purchases', docIndex = 0;
+let group = '', query = '', limit = 15, revision = 0, stored = 0, timer, pending, conflicted = false;
+let reportToken = 0, lastReport = null, authMode = 'login', review = false, switching = false;
+const periodQuery = () => '?' + new URLSearchParams({outlet:state.outlet,month:state.month});
+function showNotice(text) { byId('notice').textContent = text; byId('notice').hidden = false; }
+function clearNotice() { byId('notice').hidden = true; }
+function saveStatus(text) { byId('save-status').textContent = text; }
+function touch() {
+  revision++;
+  lastReport = null;
+  saveStatus('Unsaved changes');
+  clearTimeout(timer);
+  timer = setTimeout(() => flush().catch(() => {}), 650);
+}
+async function flush() {
+  clearTimeout(timer);
+  while (pending) await pending;
+  if (conflicted) throw new Error('A newer copy of this period is on the server.');
+  if (stored === revision) return;
+  const current = revision;
+  saveStatus('Saving…');
+  pending = api('/api/state' + periodQuery(),'PUT',{state,version}).then(result => {
+    version = result.version;
+    stored = current;
+    saveStatus(stored === revision ? 'Saved' : 'Unsaved changes');
+    byId('recovery').hidden = true;
+  }).catch(err => {
+    conflicted = err.status === 409;
+    saveStatus('Changes unsaved');
+    const box = byId('recovery');
+    box.replaceChildren(paragraph(err.message,''),
+      ...(conflicted ? [button('Download local draft', () => downloadDraft()),button('Load server copy',() => {
+        if (window.confirm('Replace these local changes with the latest saved copy?')) location.reload();
+      })] : [button('Retry saving',() => flush().catch(() => {}))]));
+    box.hidden = false;
+    throw err;
+  }).finally(() => { pending = null; });
+  await pending;
+  if (revision !== stored) await flush();
+}
+function downloadDraft() {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(state,null,2)],{type:'application/json'}));
+  const a = field('a',{href:url,download:'outlet-draft-' + state.month + '.json'});
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url),1000);
+}
+window.addEventListener('beforeunload', event => { if (revision !== stored) {event.preventDefault();event.returnValue='';} });
+document.addEventListener('visibilitychange', () => { if (document.hidden && state) flush().catch(() => {}); });
+async function loadPeriod(outlet,month) {
+  if (!outlet || !/^\d{4}-\d{2}$/.test(month) || switching) return;
+  const pane = byId('workspace');
+  switching = true;
+  pane.inert = true;
+  try {
+    if (state) await flush();
+    const result = await api('/api/state?' + new URLSearchParams({outlet,month}));
+    state = Object.assign({counts:{},purchases:[],transfersIn:{},transfersOut:{},rawWaste:[],completedWaste:[],opening:{}},result.state || {},{outlet,month});
+    version = result.version;
+    revision = stored = docIndex = 0;
+    lastReport = null;
+    review = false;
+    resetFilters();
+    clearNotice();
+    render();
+    saveStatus('Saved');
+  } catch (err) {
+    showNotice(err.message);
+    if (state) {byId('outlet').value = state.outlet;byId('month').value = state.month;}
+  } finally {pane.inert = false;switching = false;}
+}
+function resetFilters() { group = ''; query = ''; limit = 15; }
+function render() {
+  reportToken++;
+  const title = {counts:review ? 'Review stock count' : 'Closing stock count',movements:'Stock movements',cogs:'COGS report'};
+  byId('title').textContent = title[tab];
+  document.querySelectorAll('#tabs button').forEach(btn => {
+    if (btn.dataset.tab === tab) btn.setAttribute('aria-current','page');else btn.removeAttribute('aria-current');
+  });
+  byId('screen').replaceChildren();
+  if (tab === 'counts') renderCounts();
+  if (tab === 'movements') renderMovements();
+  if (tab === 'cogs') renderCogs();
+}
+const counted = id => Object.keys(state.counts[id] || {}).length > 0;
+function stockProgress() {
+  const count = catalog.items.filter(item => counted(item.id)).length;
+  return {count,total:catalog.items.length,left:catalog.items.length - count};
+}
+function updateProgress() {
+  const {count,total} = stockProgress();
+  byId('count-progress').textContent = count + ' of ' + total + ' items counted';
+  byId('count-bar').style.width = (total ? 100 * count / total : 0) + '%';
+}
+function normCategory(item) {return item.category || 'Unclassified';}
+function productList(items, rowMaker, {uncounted = false} = {}) {
+  const region = field('div');
+  const search = field('input',{type:'search',placeholder:'Name or item code',value:query});
+  const categories = [...new Set(items.map(normCategory))].sort();
+  const category = select([['','All categories'],...categories],group, value => {group=value;limit=15; draw();});
+  const filters = field('div',{class:'filter'},label('Find an item',search),label('Category',category));
+  search.addEventListener('input', () => {query=search.value;limit=15;draw();});
+  function draw() {
+    const term = query.trim().toLowerCase();
+    const matches = items.filter(item => (!group || normCategory(item) === group) && (!uncounted || !counted(item.id)) && (item.name + ' ' + item.id).toLowerCase().includes(term));
+    const list = field('div',{class:'sheet'});
+    for (const item of matches.slice(0,limit)) list.append(rowMaker(item));
+    if (!matches.length) list.append(paragraph('No matching items.','empty'));
+    region.replaceChildren(paragraph(matches.length + (matches.length === 1 ? ' item' : ' items'),'section-line meta'),list);
+    if (matches.length > limit) region.append(button('Show more items',() => {limit+=25;draw();},'section-btn'));
+  }
+  draw();
+  return field('div',{},filters,region);
+}
+function countRow(item,key) {
+  const values = state[key][item.id] || {};
+  const total = field('span',{class:'amount'});
+  const converted = paragraph('');
+  const row = field('div',{class:'item'});
+  const desc = [item.id,item.spec,money(item.price) + ' / ' + item.unit].filter(Boolean).join(' · ');
+  row.append(field('div',{class:'item-head'},field('strong',{},item.name),total),paragraph(desc,'meta'));
+  const inputs = field('div',{class:'qty-fields'});
+  function refresh() {
+    const line = state[key][item.id] || {};
+    const has = Object.keys(line).length > 0;
+    const qty = item.fields.reduce((sum,f) => sum + (line[f.key] ?? 0) * f.factor,0);
+    total.textContent = has && item.price != null ? money(qty * item.price) : '—';
+    converted.textContent = has ? num(qty) + ' ' + item.unit + ' total' : (key === 'counts' ? 'Not counted' : 'No transfer entered');
+  }
+  for (const f of item.fields) {
+    inputs.append(label(f.label,quantity(item.name + ' · ' + f.label,values[f.key], value => {
+      const line = state[key][item.id] ??= {};
+      setKey(line,f.key,value);
+      if (!Object.keys(line).length) delete state[key][item.id];
+      refresh();
+      if (key === 'counts' && byId('count-progress')) updateProgress();
+      touch();
+    })));
+  }
+  row.append(inputs,converted);
+  refresh();
+  return row;
+}
+function renderCounts() {
+  const screen = byId('screen');
+  screen.append(field('div',{class:'summary'},field('div',{class:'split'},field('strong',{id:'count-progress'}),button(review ? 'Return to count' : 'Review count',() => {review = !review;resetFilters();render();})),field('div',{class:'bar'},field('i',{id:'count-bar'}))));
+  updateProgress();
+  if (review) {
+    const {left} = stockProgress();
+    screen.append(heading(left ? 'Items still to count' : 'Count complete'),paragraph(left ? 'Enter a quantity for each remaining item. Enter 0 when none is on hand.' : 'All catalog items have a recorded quantity.'));
+    if (left) screen.append(productList(catalog.items,item => countRow(item,'counts'),{uncounted:true}));
+    const actions = field('div',{class:'actions'});
+    const lockButton = button(state.locked ? 'Reopen for correction' : 'Confirm stock count',async () => {
+      if (state.locked) {
+        const reason = window.prompt('Why are you reopening this period?');
+        if (!reason || !reason.trim()) return;
+        state.correctionReason = reason.trim();
+      } else if (!window.confirm('Confirm the count and lock this period for editing?')) return;
+      const before = !!state.locked;
+      state.locked = !before;
+      touch();
+      try {await flush();render();} catch (err) {state.locked=before;showNotice(err.message);render();}
+    },'primary');
+    lockButton.disabled = left > 0 && !state.locked;
+    actions.append(lockButton,button('View COGS',() => {tab='cogs';resetFilters();render();}));
+    screen.append(actions);
+  } else screen.append(productList(catalog.items,item => countRow(item,'counts')));
+}
+const movementTypes = [['purchases','Purchases (DO)'],['transfersIn','Transfer In'],['transfersOut','Transfer Out'],['rawWaste','Raw material wastage'],['completedWaste','Completed waste']];
+function periodEnd() {
+  const [year,month] = state.month.split('-').map(Number);
+  return new Date(Date.UTC(year,month,0)).getUTCDate();
+}
+function defaultDate() {
+  const now = new Date();
+  const thisMonth = now.getFullYear() + '-' + String(now.getMonth()+1).padStart(2,'0');
+  return state.month + '-' + String(thisMonth === state.month ? now.getDate() : 1).padStart(2,'0');
+}
+function editButton(text,action) {
+  const node = button(text,action);
+  node.disabled = !!state.locked;
+  return node;
+}
+function renderMovements() {
+  const screen = byId('screen');
+  screen.append(field('div',{class:'mode'},label('Movement type',select(movementTypes,movement,value => {movement=value;resetFilters();render();}))));
+  if (movement === 'purchases') renderPurchases(screen);
+  else if (movement === 'transfersIn' || movement === 'transfersOut') screen.append(productList(catalog.items,item => countRow(item,movement)));
+  else renderWaste(screen);
+}
+function renderPurchases(screen) {
+  const docs = state.purchases;
+  const create = editButton('Add delivery order',() => {
+    docs.push({date:defaultDate(),items:{}});
+    docIndex = docs.length - 1;
+    resetFilters();touch();render();
+  });
+  create.disabled = !!state.locked || docs.length >= 10;
+  const pickerLine = field('div',{class:'actionline block'});
+  if (docs.length) pickerLine.append(label('Delivery order',select(docs.map((d,i) => [i,'DO ' + (i+1) + ' · ' + (d.reference || d.date)]),docIndex,index => {docIndex=Number(index);resetFilters();render();})));
+  pickerLine.append(create); screen.append(pickerLine);
+  if (!docs.length) {screen.append(paragraph('Add a delivery order to record the quantities received.','empty'));return;}
+  const doc = docs[docIndex];
+  const date = field('input',{type:'date',min:state.month + '-01',max:state.month + '-' + periodEnd(),required:''});
+  date.value = doc.date;date.disabled = !!state.locked;
+  date.addEventListener('change',() => {
+    if (!date.validity.valid) {date.reportValidity();return;}
+    doc.date=date.value;touch(); render();
+  });
+  const ref = field('input',{type:'text',value:doc.reference || '',placeholder:'Optional',maxlength:100});
+  ref.disabled = !!state.locked;
+  ref.addEventListener('change',() => {setKey(doc,'reference',ref.value.trim());touch();render();});
+  screen.append(field('div',{class:'twocol block'},label('Date received',date),label('DO reference',ref)));
+  const valueLabel = field('strong',{class:'amount'});
+  const refresh = () => {
+    const total = catalog.items.reduce((sum,it) => sum + (doc.items[it.id] || 0) * it.purchasePrice,0);
+    valueLabel.textContent = money(total);
+  };
+  refresh();
+  screen.append(field('div',{class:'summary split'},'Order value',valueLabel));
+  screen.append(productList(catalog.items,item => {
+    const input = quantity('Quantity received for ' + item.name,doc.items[item.id],v => {setKey(doc.items,item.id,v);touch();refresh();});
+    return field('div',{class:'item'},field('strong',{},item.name),paragraph(item.id + ' · ' + money(item.purchasePrice) + ' / ' + item.unit,'meta'),field('div',{class:'qty-fields'}, label('Quantity received (' + item.unit + ')',input)));
+  }));
+  screen.append(editButton('Remove delivery order',() => {
+    if (!window.confirm('Remove this delivery order and all its quantities?')) return;
+    docs.splice(docIndex,1);docIndex=Math.max(0,docIndex-1);touch();render();
+  }));
+}
+let wasteDay = 1;
+function renderWaste(screen) {
+  const day = select(Array.from({length:periodEnd()},(_,i) => [i+1,i+1]),wasteDay,d => {wasteDay=Number(d);render();});
+  screen.append(field('div',{class:'narrow block'},label('Day of month',day)));
+  const lines = state[movement];
+  const wasteItems = catalog[movement];
+  screen.append(productList(wasteItems,item => {
+    let record = lines.find(r => r.day === wasteDay && String(r.item) === String(item.id));
+    const q = quantity(item.name + ' quantity wasted',record?.qty,qty => {
+      if (qty == null && record) {lines.splice(lines.indexOf(record),1);record=null;}
+      else if (qty != null && record) record.qty = qty;
+      else if (qty != null) {record={day:wasteDay,item:item.id,qty};lines.push(record);}
+      touch();
+    });
+    if (item.unavailable || item.price == null) q.disabled = true;
+    const row = field('div',{class:'item'},field('strong',{},item.name),paragraph(normCategory(item) + ' · ' + money(item.price) + ' / ' + item.unit,'meta'),field('div',{class:'qty-fields'},label('Quantity wasted (' + item.unit + ')',q)));
+    if (item.unavailable || item.price == null) row.append(paragraph(typeof item.unavailable === 'string' ? item.unavailable : 'Unavailable until the workbook price is confirmed.'));
+    return row;
+  }));
+}
+function renderCogs() {
+  const screen = byId('screen');
+  const context = field('div',{class:'twocol sales'});
+  const formQuantity = (name,key) => label(name,quantity(name,state[key],value => {setKey(state,key,value);touch();scheduleReport();}));
+  context.append(formQuantity('Actual Net Sales (RM)','sales'),formQuantity('Target Net Sales (RM)','target'));
+  screen.append(context);
+  const openGrid = field('div',{class:'twocol'});
+  for (const category of catalog.categories) {
+    openGrid.append(label(category,quantity(category + ' opening stock value',state.opening[category],value => {setKey(state.opening,category,value);touch();scheduleReport();})));
+  }
+  screen.append(fold('Opening stock by category (RM)',openGrid),fold('Expired packaging materials',formQuantity('Expired packaging value (RM)','expiredPackaging')));
+  screen.append(field('div',{id:'report',class:'block','aria-live':'polite'},'Calculating report…'));
+  const exportBtn = button('Export to Excel',async () => {
+    exportBtn.disabled=true;
+    try {
+      await flush();
+      const response = await fetch('/api/export' + periodQuery(),{credentials:'same-origin',cache:'no-store'});
+      if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.error || 'Could not export this workbook.');
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = field('a',{href:url,download:'Operations COGS - ' + state.outlet.replace(/[^\w -]/g,'') + ' - ' + state.month + '.xlsx'});
+      document.body.append(link);link.click();link.remove();
+      setTimeout(() => URL.revokeObjectURL(url),60000);
+    } catch (err) {showNotice(err.message);} finally {exportBtn.disabled=false;}
+  },'primary');
+  screen.append(field('div',{class:'actions'},exportBtn));
+  scheduleReport(0);
+}
+let reportTimer;
+function scheduleReport(delay=300) {
+  clearTimeout(reportTimer);
+  const token = ++reportToken;
+  reportTimer=setTimeout(async () => {
+    if (tab !== 'cogs' || token !== reportToken) return;
+    try {
+      const result=lastReport || await api('/api/report','POST',{state});
+      if (token !== reportToken || !byId('report')) return;
+      lastReport=result;
+      showReport(result);
+    } catch (err) {if (token === reportToken && byId('report')) byId('report').replaceChildren(paragraph(err.message,'message'),button('Retry report',() => scheduleReport(0)));}
+  },delay);
+}
+function showReport(report) {
+  const t=report.totals;
+  const {left} = stockProgress();
+  const hero=field('div',{class:'summary'},heading(state.locked ? 'COGS' : 'Estimated COGS','h3'),field('div',{class:'big'},percent(report.cogsPercent)));
+  if (!state.sales) hero.append(paragraph('Enter Actual Net Sales to calculate COGS %.'));
+  if (left) hero.append(paragraph(left + (left === 1 ? ' item still to count.' : ' items still to count.')));
+  const details=field('dl',{},stat('Opening stock (B/F)',money(t.opening)),stat('+ Purchases (DO)',money(t.purchases)),stat('+ Transfer In',money(t.transferIn)),stat('− Transfer Out',money(t.transferOut)),stat('− Closing stock (EOM)',money(t.closing)),stat('Total usage',money(t.usage)),stat('Wastage',money(t.wastage) + ' · ' + percent(report.wastagePercent)),stat('Completed waste',money(report.completedWaste)),stat('Average daily usage',money(report.averageDailyUsage)),stat('Stock holding (days)',num(report.stockHoldingDays)));
+  if (state.sales != null && state.target != null) details.append(stat('Sales vs target',money(state.sales-state.target)),stat('Target achieved',percent(state.target ? state.sales / state.target * 100 : null)));
+  const categoryRows = report.categories.map(c => fold(c.category,field('dl',{},stat('Opening stock',money(c.opening)),stat('Purchases',money(c.purchases)),stat('Transfer In',money(c.transferIn)),stat('Transfer Out',money(c.transferOut)),stat('Closing stock',money(c.closing)),stat('Total usage',money(c.usage)),stat('Wastage',money(c.wastage)))));
+  byId('report').replaceChildren(hero,details,field('div',{class:'block'},heading('By material category'),...categoryRows));
+  if (report.warnings?.length) byId('report').append(fold('Workbook notes',...report.warnings.map(text => paragraph(text))));
+}
+function showLogin(mode,remoteSetup=false) {
+  authMode=mode;
+  byId('boot').hidden=true;byId('login').hidden=false;byId('workspace').hidden=true;byId('logout').hidden=true;
+  const title=byId('login').querySelector('h1');
+  const desc=byId('login').querySelector('p');
+  const password=byId('login-form').elements.password;
+  const submit=byId('login-form').querySelector('button');
+  if (mode === 'setup') {
+    title.textContent='Set up Outlet Stock';desc.textContent='Choose a workspace password of at least 12 characters.';
+    submit.textContent='Set password and open workspace';password.minLength=12;password.autocomplete='new-password';
+  } else {
+    title.textContent='Open your stock book';desc.textContent=remoteSetup ? 'Complete initial setup on the server computer before signing in here.' : 'Sign in to count stock and manage outlet records.';
+    submit.textContent='Sign in';password.minLength=1;password.autocomplete='current-password';
+  }
+  submit.disabled=remoteSetup;password.disabled=remoteSetup;
+}
+async function startWorkspace() {
+  catalog=await api('/api/catalog');
+  if (!catalog.outlets?.length) throw new Error('The workbook contains no selectable outlets.');
+  const outlet=byId('outlet');
+  outlet.replaceChildren(...catalog.outlets.map(name => new Option(name,name)));
+  const month=byId('month');month.value=catalog.month || '2026-11';
+  byId('login').hidden=true;byId('workspace').hidden=false;byId('boot').hidden=true;byId('logout').hidden=false;
+  await loadPeriod(outlet.value,month.value);
+}
+byId('tabs').addEventListener('click',event => {
+  const next=event.target.closest('[data-tab]')?.dataset.tab;
+  if (!next || !state) return;
+  tab=next;review=false;resetFilters();render();
+});
+byId('outlet').addEventListener('change',() => loadPeriod(byId('outlet').value,byId('month').value));
+byId('month').addEventListener('change',() => {wasteDay=1;loadPeriod(byId('outlet').value,byId('month').value);});
+byId('login-form').addEventListener('submit',async event => {
+  event.preventDefault();
+  const form=event.currentTarget;
+  const submit=form.querySelector('button');submit.disabled=true;
+  try {clearNotice();await api('/api/' + authMode,'POST',{password:form.elements.password.value});form.reset();await startWorkspace();}
+  catch (err) {showNotice(err.message);}finally{submit.disabled=false;}
+});
+byId('logout').addEventListener('click',async () => {
+  try {await flush();await api('/api/logout','POST',{});location.reload();}catch(err){showNotice(err.message);}
+});
+(async () => {
+  try {
+    const s=await api('/api/session');
+    if (s.authenticated) await startWorkspace();
+    else showLogin(s.setupRequired && s.canSetup ? 'setup':'login',s.setupRequired && !s.canSetup);
+  } catch(err) {byId('boot').textContent='Unable to open workspace.';showNotice(err.message);}
+})();

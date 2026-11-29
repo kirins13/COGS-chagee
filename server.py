@@ -1,0 +1,229 @@
+"""Start the private Outlet Stock application with python server.py."""
+import argparse
+import collections
+import ipaddress
+import json
+import logging
+import os
+import re
+import ssl
+import threading
+import time
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import engine
+from store import Conflict, Store
+
+ROOT = Path(__file__).resolve().parent
+MAX_BODY = 2_000_000
+LOG = logging.getLogger("outletstock")
+
+
+def config():
+    path = ROOT / ".env"
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            if line.strip() and not line.lstrip().startswith("#") and "=" in line:
+                key, value = line.split("=",1)
+                os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+    template = Path(os.environ.get("TEMPLATE_PATH") or ROOT / "private/template.xlsx")
+    if not template.is_file():
+        raise SystemExit("Place the original workbook in private/template.xlsx or set TEMPLATE_PATH in .env.")
+    return template
+
+
+class App(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address, template, store, origin=""):
+        self.template = template
+        self.store = store
+        self.catalog = engine.catalog(template)
+        self.origin = origin.rstrip("/")
+        if self.origin and urlsplit(self.origin).scheme != "https":
+            raise ValueError("Use an HTTPS APP_ORIGIN for remote access.")
+        self.attempts = collections.deque()
+        self.lock = threading.Lock()
+        super().__init__(address, Handler)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "OutletStock"
+
+    def log_message(self, fmt, *args):
+        # Keep merchant names, query strings and request data out of logs.
+        pass
+
+    def reply(self, status, body, content="application/json", headers=None):
+        if content == "application/json":
+            body = json.dumps(body, allow_nan=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", content)
+        self.send_header("Content-Length",str(len(body)))
+        self.send_header("Cache-Control","no-store")
+        self.send_header("X-Content-Type-Options","nosniff")
+        self.send_header("Referrer-Policy","no-referrer")
+        self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
+        for key,val in (headers or {}).items():
+            self.send_header(key,val)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def error(self, status, message):
+        self.reply(status, {"error":message})
+
+    def token(self):
+        jar = SimpleCookie()
+        jar.load(self.headers.get("Cookie",""))
+        return jar["outlet_session"].value if "outlet_session" in jar else ""
+
+    def cookie(self, token, age):
+        secure = "; Secure" if self.server.origin else ""
+        return {"Set-Cookie":f"outlet_session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}{secure}"}
+
+    def body(self):
+        if self.headers.get_content_type() != "application/json":
+            raise ValueError("Expected a JSON request.")
+        size = int(self.headers.get("Content-Length","0"))
+        if not 0 < size <= MAX_BODY:
+            raise ValueError("Request is empty or too large.")
+        data = json.loads(self.rfile.read(size),parse_constant=lambda _: None)
+        if not isinstance(data,dict):
+            raise ValueError("Expected an object.")
+        return data
+
+    def period(self, data):
+        outlet, month = data.get("outlet"), data.get("month")
+        if not isinstance(outlet,str) or outlet not in self.server.catalog["outlets"]:
+            raise ValueError("Select an outlet from the workbook.")
+        if not isinstance(month,str) or not re.fullmatch(r"20[0-9]{2}-(0[1-9]|1[0-2])",month):
+            raise ValueError("Select a valid reporting month.")
+        return outlet,month
+
+    def dispatch(self):
+        app = self.server
+        host = self.headers.get("Host","")
+        local_hosts = {f"127.0.0.1:{app.server_port}",f"localhost:{app.server_port}"}
+        if host not in local_hosts and not (app.origin and host == urlsplit(app.origin).netloc):
+            return self.error(403,"Unrecognized host.")
+        local_setup = host in local_hosts and ipaddress.ip_address(self.client_address[0]).is_loopback and not self.headers.get("X-Forwarded-For")
+        path = urlsplit(self.path)
+        action = (self.command, path.path)
+        if self.command != "GET":
+            origin = self.headers.get("Origin")
+            if origin and origin != (app.origin if host not in local_hosts else "http://" + host):
+                return self.error(403,"Request origin does not match.")
+        assets = {"/":("index.html","text/html; charset=utf-8"),"/static/app.js":("app.js","text/javascript"),"/static/style.css":("style.css","text/css")}
+        if self.command == "GET" and path.path in assets:
+            name, mime = assets[path.path]
+            file = ROOT / "static" / name
+            if file.is_file():
+                return self.reply(200,file.read_bytes(),mime)
+        token = self.token()
+        if action == ("GET","/api/session"):
+            return self.reply(200,{"authenticated":bool(token and app.store.authenticated(token)),"setupRequired":not app.store.initialized(),"canSetup":local_setup})
+        if action in (("POST","/api/setup"),("POST","/api/login")):
+            password = self.body().get("password")
+            if path.path.endswith("setup"):
+                if not local_setup:
+                    return self.error(403,"Set up the owner account on the server computer first.")
+                app.store.setup(password)
+            else:
+                with app.lock:
+                    now = time.monotonic()
+                    while app.attempts and app.attempts[0] < now-120:
+                        app.attempts.popleft()
+                    if len(app.attempts)>=15:
+                        return self.error(429,"Too many sign-in attempts. Try again in two minutes.")
+                    app.attempts.append(now)
+                if not app.store.login(password):
+                    return self.error(401,"Incorrect password.")
+            return self.reply(200,{"authenticated":True},headers=self.cookie(app.store.session(),43200))
+        if not token or not app.store.authenticated(token):
+            return self.error(401,"Sign in to continue.")
+        if action == ("POST","/api/logout"):
+            app.store.logout(token)
+            return self.reply(200,{"authenticated":False},headers=self.cookie("",0))
+        if action == ("GET","/api/catalog"):
+            return self.reply(200,app.catalog)
+        if action == ("POST","/api/report"):
+            state = self.body().get("state",{})
+            if not isinstance(state,dict):
+                raise ValueError("Invalid report data.")
+            self.period(state)
+            return self.reply(200,engine.report(app.template,state))
+        if path.path in ("/api/state","/api/export"):
+            outlet,month = self.period({k:v[0] for k,v in parse_qs(path.query).items()})
+            if action == ("PUT","/api/state"):
+                data = self.body()
+                state,version = data.get("state"),data.get("version")
+                if type(version) is not int or version<0 or not isinstance(state,dict) or self.period(state)!=(outlet,month):
+                    raise ValueError("Invalid record or version.")
+                previous = app.store.read(outlet,month)
+                if previous["version"] != version:
+                    raise Conflict("Another device saved changes. Reload this period.")
+                prior = previous["state"]
+                locked = state.get("locked",False)
+                if type(locked) is not bool:
+                    raise ValueError("Invalid period status.")
+                if prior.get("locked"):
+                    omit = {"locked","correctionReason"}
+                    if (locked or not str(state.get("correctionReason") or "").strip() or
+                        {k:v for k,v in prior.items() if k not in omit} != {k:v for k,v in state.items() if k not in omit}):
+                        raise Conflict("Reopen the period with a reason before editing a confirmed count.")
+                if locked and not prior.get("locked"):
+                    counts = state.get("counts",{})
+                    for item in app.catalog["items"]:
+                        entry = counts.get(item["id"],{})
+                        if not any(entry.get(field["key"]) not in (None,"") for field in item["fields"]):
+                            raise ValueError("Count every item, including zero stock, before confirming.")
+                engine.report(app.template,state)
+                new_version=app.store.save(outlet,month,version,state)
+                return self.reply(200,{"state":state,"version":new_version})
+            record = app.store.read(outlet,month)
+            if action == ("GET","/api/state"):
+                return self.reply(200,record)
+            if action == ("GET","/api/export"):
+                blob = engine.export(app.template,record["state"])
+                return self.reply(200,blob,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",{"Content-Disposition":f'attachment; filename="Operations COGS - {month}.xlsx"'})
+        self.error(404,"Page not found.")
+
+    def handle_app(self):
+        try:
+            self.dispatch()
+        except Conflict as exc:
+            self.error(409,str(exc))
+        except (ValueError,TypeError,KeyError,ArithmeticError) as exc:
+            self.error(400,str(exc)[:240])
+        except (BrokenPipeError,ConnectionResetError):
+            pass
+        except Exception:
+            LOG.exception("Request failed")
+            self.error(500,"Request failed. Check the server log.")
+
+    do_GET = do_POST = do_PUT = handle_app
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port",type=int,default=8765)
+    parser.add_argument("--listen",default="127.0.0.1")
+    parser.add_argument("--tls-cert",type=Path)
+    parser.add_argument("--tls-key",type=Path)
+    args = parser.parse_args()
+    template = config()
+    store = Store(ROOT/"private",os.environ.get("DATABASE_URL",""))
+    origin = os.environ.get("APP_ORIGIN","")
+    if args.listen != "127.0.0.1" and not (args.tls_cert and args.tls_key and origin and store.initialized()):
+        raise SystemExit("Set up the owner on localhost, then configure APP_ORIGIN and a trusted TLS certificate for network access.")
+    server = App((args.listen,args.port),template,store,origin)
+    if args.tls_cert and args.tls_key:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(args.tls_cert,args.tls_key)
+        server.socket = context.wrap_socket(server.socket,server_side=True)
+    print(f"Outlet Stock is running on {origin or f'http://127.0.0.1:{args.port}'}",flush=True)
+    server.serve_forever()
