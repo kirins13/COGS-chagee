@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import engine
+import ocr
 from store import Conflict, Store
 
 ROOT = Path(__file__).resolve().parent
@@ -157,6 +158,16 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Invalid report data.")
             self.period(state)
             return self.reply(200,engine.report(app.template,state))
+        if action == ("POST","/api/ocr-do"):
+            data = self.body()
+            image = data.get("image")
+            month = data.get("month")
+            if not isinstance(month,str) or not re.fullmatch(r"20[0-9]{2}-(0[1-9]|1[0-2])",month):
+                raise ValueError("Select a valid reporting month.")
+            api_key = os.environ.get("GEMINI_API_KEY","").strip()
+            if not api_key:
+                return self.error(503,"Photo scanning is off. Add a free Gemini API key as GEMINI_API_KEY on the server and restart it.")
+            return self.reply(200,ocr.read_delivery_order(image,api_key,app.catalog["items"]))
         if path.path in ("/api/state","/api/export"):
             outlet,month = self.period({k:v[0] for k,v in parse_qs(path.query).items()})
             if action == ("PUT","/api/state"):

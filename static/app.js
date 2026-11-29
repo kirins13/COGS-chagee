@@ -60,7 +60,7 @@ async function api(url, method = 'GET', body) {
   }
   return res.status === 204 ? {} : res.json();
 }
-let catalog, state, version = 0, tab = 'counts', movement = 'purchases', docIndex = 0;
+let catalog, state, version = 0, tab = 'counts', movement = 'purchases', docIndex = 0, scanResult = null;
 let group = '', query = '', limit = 15, revision = 0, stored = 0, timer, pending, conflicted = false;
 let reportToken = 0, lastReport = null, authMode = 'login', review = false, switching = false;
 const periodQuery = () => '?' + new URLSearchParams({outlet:state.outlet,month:state.month});
@@ -257,11 +257,16 @@ function renderPurchases(screen) {
     resetFilters();touch();render();
   });
   create.disabled = !!state.locked || docs.length >= 10;
+  const photo = field('input',{type:'file',accept:'image/*',hidden:''});
+  photo.addEventListener('change',() => { if (photo.files.length) scanPhoto(photo.files[0]); photo.value=''; });
+  const scanBtn = editButton('Scan DO photo',() => photo.click());
+  scanBtn.disabled = !!state.locked || docs.length >= 10;
   const pickerLine = field('div',{class:'actionline block'});
   const orderLabel = (d,i) => 'DO ' + (i+1) + ' · ' + (d.soNumber ? 'SO ' + d.soNumber : d.reference || d.date);
   const picker = select(docs.map((d,i) => [i,orderLabel(d,i)]),docIndex,index => {docIndex=Number(index);resetFilters();render();});
   if (docs.length) pickerLine.append(label('Delivery order',picker));
-  pickerLine.append(create); screen.append(pickerLine);
+  pickerLine.append(create,scanBtn,photo); screen.append(pickerLine);
+  if (scanResult) renderScanReview(screen);
   if (!docs.length) {screen.append(paragraph('Add a delivery order to record the quantities received.','empty'));return;}
   const doc = docs[docIndex];
   const date = field('input',{type:'date',min:state.month + '-01',max:state.month + '-' + periodEnd(),required:''});
@@ -296,6 +301,82 @@ function renderPurchases(screen) {
     if (!window.confirm('Remove this delivery order and all its quantities?')) return;
     docs.splice(docIndex,1);docIndex=Math.max(0,docIndex-1);touch();render();
   }));
+}
+async function readPhoto(file) {
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1,1600/Math.max(bitmap.width,bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(bitmap.width*scale);
+    canvas.height = Math.round(bitmap.height*scale);
+    canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);
+    bitmap.close();
+    return canvas.toDataURL('image/jpeg',0.8);
+  } catch (err) {
+    return new Promise((resolve,reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error('The photo could not be read.'));
+      reader.readAsDataURL(file);
+    });
+  }
+}
+async function scanPhoto(file) {
+  showNotice('Reading photo…');
+  try {
+    const image = await readPhoto(file);
+    const result = await api('/api/ocr-do','POST',{image,month:state.month});
+    if (!result.lines?.length) {
+      showNotice('No items found on this photo. Take a clearer, straight photo of the delivery order.');
+      return;
+    }
+    scanResult = result;
+    clearNotice();
+    resetFilters(); render();
+  } catch (err) { showNotice(err.message); }
+}
+function renderScanReview(screen) {
+  const result = scanResult;
+  const panel = field('div',{class:'block'});
+  panel.append(heading('Check the scanned order','h3'));
+  if (result.supplier) panel.append(paragraph('Supplier: ' + result.supplier));
+  const inMonth = result.date && result.date.startsWith(state.month);
+  const date = field('input',{type:'date',min:state.month+'-01',max:state.month+'-'+periodEnd(),required:''});
+  date.value = inMonth ? result.date : defaultDate();
+  date.disabled = !!state.locked;
+  const so = field('input',{type:'text',value:result.doNumber || '',placeholder:'Enter SO number',maxlength:128,autocomplete:'off'});
+  if (result.date && !inMonth) panel.append(paragraph('The photo shows ' + result.date + ', outside ' + state.month + '. The date below is set to this month — change it if the delivery was in ' + state.month + '.'));
+  panel.append(field('div',{class:'twocol block'},label('Date received',date),label('SO number',so)));
+  const itemOptions = [['','Choose item'],...catalog.items.map(item => [item.id,item.name + ' · ' + item.unit])];
+  for (const line of result.lines) {
+    const note = paragraph('');
+    const itemSelect = select(itemOptions,line.sku || '',value => {line.sku = value || null;refreshLine();});
+    const qty = field('input',{type:'number',min:'0',step:'any',inputmode:'decimal',value:line.quantity ?? ''});
+    qty.addEventListener('input',() => {line.quantity = qty.value === '' ? null : qty.valueAsNumber;});
+    function refreshLine() {
+      const item = catalog.items.find(i => i.id === line.sku);
+      const printed = [line.name,line.quantity != null ? num(line.quantity) + ' ' + (line.unit || '') : null,line.unitPrice != null ? '@ ' + money(line.unitPrice) : null].filter(Boolean).join(' · ');
+      note.textContent = 'As printed: ' + printed + (item ? ' — Workbook: ' + money(item.purchasePrice) + ' / ' + item.unit + (line.unitPrice != null && Math.abs(item.purchasePrice - line.unitPrice) > 0.01 ? ' (price differs — check the quantity unit)' : '') : ' — No workbook match; choose the item.');
+    }
+    refreshLine();
+    panel.append(field('div',{class:'item'},field('div',{class:'qty-fields'},label('Workbook item',itemSelect),label('Quantity received',qty)),note));
+  }
+  panel.append(field('div',{class:'actions'},
+    button('Add to new delivery order',() => {
+      const items = {};
+      for (const line of result.lines) {
+        if (!line.sku || line.quantity == null || !(line.quantity > 0)) continue;
+        items[line.sku] = (items[line.sku] || 0) + line.quantity;
+      }
+      if (!Object.keys(items).length) {showNotice('Choose a workbook item and a quantity above zero for at least one line.');return;}
+      if (!date.validity.valid) {date.reportValidity();return;}
+      state.purchases.push({date:date.value,soNumber:so.value.trim(),reference:so.value.trim(),items});
+      docIndex = state.purchases.length - 1;
+      scanResult = null;
+      resetFilters();touch();render();
+    },'primary'),
+    button('Discard scan',() => {scanResult = null;render();})));
+  screen.append(panel);
 }
 let wasteDay = 1;
 function renderWaste(screen) {

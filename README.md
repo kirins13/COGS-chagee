@@ -15,6 +15,16 @@ python -m pip install -r requirements.txt
 python server.py
 ```
 
+## Scan a delivery order photo
+
+In Movements → Purchases (DO), **Scan DO photo** reads a photo of a delivery order with the free Gemini API and fills in a new delivery order for review. Check every line before adding it — the AI can misread quantities and item names.
+
+1. Create a free API key at https://aistudio.google.com/apikey (no billing needed).
+2. Set `GEMINI_API_KEY` in the server `.env` file and restart the app.
+3. Without a key, scanning stays off and the button explains what is missing.
+
+The photo is sent to Google only while it is being read. The key stays on the server and is never sent to the browser.
+
 ## Data and access
 
 The default installation saves each outlet/month and its revision history in `private/stock.sqlite3`. Back up the private folder when the app is stopped. To use PostgreSQL on a new installation, configure `DATABASE_URL` in `.env` before the first launch. Switching databases selects a separate data store. Account and period data stay in the database originally used. Back up a PostgreSQL deployment with its database backup tools.
