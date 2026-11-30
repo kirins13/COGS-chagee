@@ -38,7 +38,8 @@
       <p id="user-status" role="status"></p>
       <form id="create-user" class="block">
         <label>New username<input name="username" required minlength="3" maxlength="64" autocomplete="off"></label>
-        <label>Assigned outlet<select name="outlet" required></select></label>
+        <label>Role<select name="role"><option value="staff">Staff</option><option value="supervisor" selected>Supervisor</option><option value="area_manager">Area Manager</option></select></label>
+        <label><span id="assignment-label">Assigned outlet</span><select name="outlet" required></select></label>
         <button type="submit">Create outlet account</button>
       </form>
       <section id="temporary-secret" hidden><label>Temporary password · share privately<input readonly autocomplete="off"></label><button id="dismiss-secret" type="button">Dismiss</button></section>

@@ -29,9 +29,10 @@ function select(options, selected, change) {
   if (change) node.addEventListener('change', () => change(node.value));
   return node;
 }
+const staffReadOnly = () => account.role === 'staff' && tab !== 'movements';
 function quantity(name, value, change) {
   const input = field('input',{type:'number',min:'0',step:'any',inputmode:'decimal',placeholder:'—','aria-label':name});
-  input.disabled = !!state.locked;
+  input.disabled = !!state.locked || staffReadOnly();
   input.value = value ?? '';
   input.addEventListener('input', () => {
     if (!input.validity.valid || (input.value && !Number.isFinite(input.valueAsNumber))) {
@@ -218,7 +219,7 @@ function countRow(item,key) {
 function takeControls(screen) {
   const day = field('input',{type:'date',min:state.month+'-01',max:state.month+'-'+periodEnd(),required:''});
   day.value = defaultDate();
-  day.disabled = !!state.locked;
+  day.disabled = !!state.locked || staffReadOnly();
   screen.append(field('div',{class:'inline-form block'},label('Stock take date',day),editButton('Start stock take',() => {
     if (!day.reportValidity()) return;
     const take = {id:crypto.randomUUID(),date:day.value,monthEnd:false,counts:{}};
@@ -232,7 +233,7 @@ function takeControls(screen) {
     const pick=button(t.date,() => {takeId=t.id;review=false;resetFilters();render();});
     pick.setAttribute('aria-pressed',String(t.id===takeId));
     const radio=field('input',{type:'radio',name:'monthEnd','aria-label':'Month End for '+t.date});
-    radio.checked=t.monthEnd; radio.disabled=!!state.locked;
+    radio.checked=t.monthEnd; radio.disabled=!!state.locked || staffReadOnly();
     radio.onchange=() => {
       state.stockTakes.forEach(other => {other.monthEnd=other===t;});
       takeId=t.id; syncClosing();touch();render();
@@ -302,7 +303,8 @@ function renderCounts() {
     lockButton.disabled = !state.locked && (!currentTake().monthEnd || left > 0);
     if (!state.locked && !currentTake().monthEnd) screen.append(paragraph('Choose the Month End take to confirm the period.'));
     lockButton.id='confirm-take';
-    actions.append(lockButton,button('View COGS',() => {tab='cogs';resetFilters();render();}));
+    if (!staffReadOnly()) actions.append(lockButton);
+    actions.append(button('View COGS',() => {tab='cogs';resetFilters();render();}));
     screen.append(actions);
   } else screen.append(productList(catalog.items,item => countRow(item,'counts')));
 }
@@ -318,12 +320,15 @@ function defaultDate() {
 }
 function editButton(text,action) {
   const node = button(text,action);
-  node.disabled = !!state.locked;
+  node.disabled = !!state.locked || staffReadOnly();
   return node;
 }
 function renderMovements() {
   const screen = byId('screen');
-  screen.append(field('div',{class:'mode'},label('Movement type',select(movementTypes,movement,value => {movement=value;resetFilters();render();}))));
+  if (account.role === 'staff') {
+    movement = 'purchases';
+    screen.append(heading('Purchases (DO)','h3'));
+  } else screen.append(field('div',{class:'mode'},label('Movement type',select(movementTypes,movement,value => {movement=value;resetFilters();render();}))));
   if (movement === 'purchases') renderPurchases(screen);
   else if (movement === 'transfersIn' || movement === 'transfersOut') screen.append(productList(catalog.items,item => countRow(item,movement)));
   else renderWaste(screen);
@@ -523,7 +528,7 @@ function renderCogs() {
       setTimeout(() => URL.revokeObjectURL(url),60000);
     } catch (err) {showNotice(err.message);} finally {exportBtn.disabled=false;}
   },'primary');
-  screen.append(field('div',{class:'actions'},exportBtn));
+  if (!staffReadOnly()) screen.append(field('div',{class:'actions'},exportBtn));
   scheduleReport(0);
 }
 let reportTimer;
@@ -577,7 +582,7 @@ async function startWorkspace() {
   const outlet=byId('outlet');
   outlet.replaceChildren(...catalog.outlets.map(name => new Option(name,name)));
   outlet.value=catalog.defaultOutlet;
-  outlet.disabled=account.role!=='admin';
+  outlet.disabled=catalog.outlets.length === 1;
   byId('users-btn').hidden=account.role!=='admin';
   byId('password-screen').hidden=true;
   const month=byId('month');month.value=catalog.month || '2026-11';
@@ -622,8 +627,8 @@ async function refreshUsers(){
   const {users}=await api('/api/users');
   const list=byId('users-list');list.replaceChildren();
   for(const user of users){
-    const row=field('section',{class:'item'},heading(user.username,'h3'),paragraph([user.role,user.outlet,user.active?'Active':'Inactive',user.mustChangePassword?'Password change required':''].filter(Boolean).join(' · ')));
-    if(user.role==='outlet'){
+    const row=field('section',{class:'item'},heading(user.username,'h3'),paragraph([roleNames[user.role],user.outlets.join(', '),user.active?'Active':'Inactive',user.mustChangePassword?'Password change required':''].filter(Boolean).join(' · ')));
+    if(user.role!=='admin'){
       const perform=async (op,question,body)=>{
         if(!confirm(question+' '+user.username+'?'))return;
         try{
@@ -641,19 +646,29 @@ async function refreshUsers(){
     list.append(row);
   }
 }
+const roleNames = {admin:'Administrator', staff:'Staff', supervisor:'Supervisor', area_manager:'Area Manager'};
+function updateOutletPicker(form) {
+  const picker = form.elements.outlet;
+  const multiple = form.elements.role.value === 'area_manager';
+  picker.multiple = multiple;
+  picker.replaceChildren(...catalog.outlets.map(name => new Option(name,name)));
+  if (multiple) picker.selectedIndex = -1;
+  byId('assignment-label').textContent = multiple ? 'Assigned outlets (choose one or more)' : 'Assigned outlet';
+}
+byId('create-user').elements.role.onchange = event => updateOutletPicker(event.target.form);
 byId('users-btn').onclick=async()=>{
   const form=byId('create-user');
   try{
-    await flush();form.reset();form.elements.outlet.replaceChildren(...catalog.outlets.map(o=>new Option(o,o)));
+    await flush();form.reset();updateOutletPicker(form);
     userStatus.textContent='';clearSecret();usersPanel.showModal();await refreshUsers();
   }catch(err){if(usersPanel.open)userStatus.textContent=err.message;else showNotice(err.message);}
 };
 byId('create-user').onsubmit=async event=>{
   event.preventDefault();const form=event.currentTarget, submit=form.querySelector('button');submit.disabled=true;
   try{
-    clearSecret();const result=await api('/api/users','POST',{username:form.elements.username.value,outlet:form.elements.outlet.value});
+    clearSecret();const result=await api('/api/users','POST',{username:form.elements.username.value,role:form.elements.role.value,outlets:Array.from(form.elements.outlet.selectedOptions,o=>o.value)});
     userStatus.textContent='Account created. Share the temporary password before closing this screen.';
-    revealSecret(result);form.reset();await refreshUsers();
+    revealSecret(result);form.reset();updateOutletPicker(form);await refreshUsers();
   }catch(err){userStatus.textContent=err.message;}finally{submit.disabled=false;}
 };
 byId('close-users').onclick=()=>{clearSecret();usersPanel.close();};

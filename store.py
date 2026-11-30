@@ -25,11 +25,30 @@ class Store:
             else:
                 db("BEGIN IMMEDIATE")
             identity = "BIGSERIAL PRIMARY KEY" if self.url else "INTEGER PRIMARY KEY AUTOINCREMENT"
-            db(f"""CREATE TABLE IF NOT EXISTS users (
+            schema = f"""CREATE TABLE IF NOT EXISTS users (
                 id {identity}, username TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, digest TEXT NOT NULL,
-                role TEXT NOT NULL CHECK(role IN ('admin','outlet')), outlet TEXT,
+                role TEXT NOT NULL CHECK(role IN ('admin','staff','supervisor','area_manager')), outlet TEXT,
                 active INTEGER NOT NULL DEFAULT 1, must_change_password INTEGER NOT NULL,
-                created_at BIGINT NOT NULL, CHECK((role='admin' AND outlet IS NULL) OR (role='outlet' AND outlet IS NOT NULL)))""")
+                created_at BIGINT NOT NULL, CHECK((role='admin' AND outlet IS NULL) OR (role<>'admin' AND outlet IS NOT NULL)))"""
+            db(schema)
+            if self.url:
+                migrated = db("SELECT to_regclass('user_outlets')").fetchone()[0]
+                if not migrated:
+                    db("ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check, DROP CONSTRAINT IF EXISTS users_check")
+                    db("UPDATE users SET role='supervisor' WHERE role='outlet'")
+                    db("ALTER TABLE users ADD CHECK(role IN ('admin','staff','supervisor','area_manager')), ADD CHECK((role='admin') = (outlet IS NULL))")
+            elif "'supervisor'" not in db("SELECT sql FROM sqlite_master WHERE name='users'").fetchone()[0]:
+                db(schema.replace("IF NOT EXISTS users", "users_new"))
+                db("""INSERT INTO users_new SELECT id,username,salt,digest,
+                      CASE role WHEN 'outlet' THEN 'supervisor' ELSE role END,
+                      outlet,active,must_change_password,created_at FROM users""")
+                db("DROP TABLE users")
+                db("ALTER TABLE users_new RENAME TO users")
+            db("""CREATE TABLE IF NOT EXISTS user_outlets (
+                  user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                  outlet TEXT NOT NULL, PRIMARY KEY(user_id,outlet))""")
+            db("""INSERT INTO user_outlets SELECT id,outlet FROM users
+                  WHERE outlet IS NOT NULL ON CONFLICT DO NOTHING""")
             db("CREATE UNIQUE INDEX IF NOT EXISTS single_admin ON users(role) WHERE role='admin'")
             for statement in (
                 "CREATE TABLE IF NOT EXISTS owner (id INTEGER PRIMARY KEY, salt TEXT NOT NULL, digest TEXT NOT NULL)",
@@ -121,32 +140,45 @@ class Store:
             row=db("""SELECT u.id,u.username,u.role,u.outlet,u.must_change_password
                       FROM sessions s JOIN users u ON u.id=s.user_id
                       WHERE s.token=? AND s.expires>? AND u.active=1""",(self.key(token),int(time.time()))).fetchone()
-        return dict(id=row[0],username=row[1],role=row[2],outlet=row[3],mustChangePassword=bool(row[4])) if row else None
+            if not row:
+                return None
+            outlets = self.assigned(db,row[0],row[3])
+        return dict(outlets=outlets,id=row[0],username=row[1],role=row[2],outlet=row[3],mustChangePassword=bool(row[4]))
+
+    @staticmethod
+    def assigned(db,user_id,primary):
+        return [r[0] for r in db("SELECT outlet FROM user_outlets WHERE user_id=? ORDER BY CASE WHEN outlet=? THEN 0 ELSE 1 END,outlet",(user_id,primary)).fetchall()]
 
     def registered(self,outlet):
         with self.connect() as db:
-            return bool(db("SELECT 1 FROM users WHERE outlet=? AND active=1",(outlet,)).fetchone())
+            return bool(db("SELECT 1 FROM user_outlets a JOIN users u ON u.id=a.user_id WHERE a.outlet=? AND u.active=1",(outlet,)).fetchone())
 
     def users(self):
         with self.connect() as db:
             rows=db("SELECT id,username,role,outlet,active,must_change_password,created_at FROM users ORDER BY username").fetchall()
-        return [dict(id=r[0],username=r[1],role=r[2],outlet=r[3],active=bool(r[4]),mustChangePassword=bool(r[5]),created_at=r[6]) for r in rows]
+            return [dict(outlets=self.assigned(db,r[0],r[3]),id=r[0],username=r[1],role=r[2],outlet=r[3],active=bool(r[4]),mustChangePassword=bool(r[5]),created_at=r[6]) for r in rows]
 
     def new_credentials(self):
         temporary=secrets.token_urlsafe(18)
         salt=secrets.token_bytes(16)
         return temporary,salt.hex(),self.derive(temporary,salt)
 
-    def create_user(self,username,outlet):
+    def create_user(self,username,outlets,role="supervisor"):
+        if isinstance(outlets,str):
+            outlets = [outlets]
+        if role not in ("staff","supervisor","area_manager") or not outlets or (role!="area_manager" and len(outlets)!=1):
+            raise ValueError("Choose the required outlets for this role.")
         if not isinstance(username,str) or not re.fullmatch(r"[A-Za-z0-9._-]{3,64}",username):
             raise ValueError("Use 3–64 letters, numbers, dots, underscores or dashes for the username.")
         temporary,salt,digest=self.new_credentials()
         with self.connect() as db:
             created=db("""INSERT INTO users(username,salt,digest,role,outlet,must_change_password,created_at)
-                          VALUES (?,?,?,'outlet',?,1,?) ON CONFLICT(username) DO NOTHING""",
-                       (username.lower(),salt,digest,outlet,int(time.time())))
-            if not created.rowcount:
+                          VALUES (?,?,?,?,?,1,?) ON CONFLICT(username) DO NOTHING RETURNING id""",
+                       (username.lower(),salt,digest,role,outlets[0],int(time.time()))).fetchone()
+            if not created:
                 raise Conflict("This username is already in use.")
+            for outlet in outlets:
+                db("INSERT INTO user_outlets VALUES (?,?)",(created[0],outlet))
         return temporary
 
     def manage_user(self,user_id,action,active=None):
@@ -165,6 +197,7 @@ class Store:
                     return {}
             db("DELETE FROM sessions WHERE user_id=?",(user_id,))
             if action=="delete":
+                db("DELETE FROM user_outlets WHERE user_id=?",(user_id,))
                 db("DELETE FROM users WHERE id=?",(user_id,))
             if action=="reset-password":
                 temporary,salt,digest=self.new_credentials()

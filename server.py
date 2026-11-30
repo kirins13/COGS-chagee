@@ -77,6 +77,15 @@ def sync_stock_takes(state, catalog, *, migrate=False):
     state["counts"] = closing if closing is not None else {}
 
 
+def protected_fields(state):
+    # The workspace supplies empty collections when opening an older or new period.
+    values = dict(counts={}, stockTakes=[], opening={}, transfersIn={}, transfersOut={},
+                  rawWaste=[], completedWaste=[])
+    values.update(state)
+    values.pop("purchases", None)
+    return json.dumps(values, sort_keys=True)
+
+
 class App(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -141,7 +150,7 @@ class Handler(BaseHTTPRequestHandler):
         outlet, month = data.get("outlet"), data.get("month")
         if not isinstance(outlet,str) or outlet not in self.server.catalog["outlets"]:
             raise ValueError("Select an outlet from the workbook.")
-        if self.user["role"]=="outlet" and outlet!=self.user["outlet"]:
+        if self.user["role"]!="admin" and outlet not in self.user["outlets"]:
             raise PermissionError("This outlet is outside your workspace.")
         if outlet!=engine.ACTIVE_OUTLET and not self.server.store.registered(outlet):
             raise PermissionError("Create or activate an outlet account before opening this workspace.")
@@ -213,9 +222,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,{"users":app.store.users()})
             if action==("POST","/api/users"):
                 data=self.body()
-                if data.get("outlet") not in app.catalog["outlets"]:
+                outlets = data.get("outlets",[data.get("outlet")])
+                if (not isinstance(outlets,list) or any(o not in app.catalog["outlets"] for o in outlets)
+                        or len(set(outlets)) != len(outlets)):
                     raise ValueError("Choose an outlet from the catalog.")
-                temporary=app.store.create_user(data.get("username"),data["outlet"])
+                temporary=app.store.create_user(data.get("username"),outlets,data.get("role","supervisor"))
                 return self.reply(201,{"temporaryPassword":temporary})
             match=re.fullmatch(r"/api/users/(\d{1,18})(?:/(reset-password|set-active))?",path.path)
             if match:
@@ -226,7 +237,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200,app.store.manage_user(int(match[1]),operation,self.body().get("active")))
             return self.error(404,"Unknown account action.")
         if action == ("GET","/api/catalog"):
-            outlets=app.catalog["outlets"] if self.user["role"]=="admin" else [self.user["outlet"]]
+            outlets=app.catalog["outlets"] if self.user["role"]=="admin" else self.user["outlets"]
             return self.reply(200,{**app.catalog,"outlets":outlets,"defaultOutlet":self.user["outlet"] or engine.ACTIVE_OUTLET})
         if action == ("POST","/api/report"):
             state = self.body().get("state",{})
@@ -273,9 +284,14 @@ class Handler(BaseHTTPRequestHandler):
                 if previous["version"] != version:
                     raise Conflict("Another device saved changes. Reload this period.")
                 prior = previous["state"]
-                if prior.get("stockTakes") and "stockTakes" not in state:
-                    raise Conflict("Reload the app before editing dated stock takes.")
+                had_takes = bool(prior.get("stockTakes"))
                 sync_stock_takes(prior,app.catalog,migrate=True)
+                if self.user["role"] == "staff":
+                    if protected_fields(prior) != protected_fields(state):
+                        raise PermissionError("Staff may change delivery orders only.")
+                    state = {**prior, "purchases": state.get("purchases", [])}
+                if had_takes and "stockTakes" not in state:
+                    raise Conflict("Reload the app before editing dated stock takes.")
                 sync_stock_takes(state,app.catalog,migrate="stockTakes" not in state)
                 locked = state.get("locked",False)
                 if type(locked) is not bool:
@@ -301,6 +317,8 @@ class Handler(BaseHTTPRequestHandler):
             if action == ("GET","/api/state"):
                 return self.reply(200,record)
             if action == ("GET","/api/export"):
+                if self.user["role"] == "staff":
+                    raise PermissionError("Staff cannot export workbooks.")
                 blob = engine.export(app.template,record["state"])
                 return self.reply(200,blob,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",{"Content-Disposition":f'attachment; filename="Operations COGS - {month}.xlsx"'})
         self.error(404,"Page not found.")
