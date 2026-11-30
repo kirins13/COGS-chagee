@@ -32,3 +32,9 @@ label{display:grid;gap:5px;font-size:.86rem;font-weight:600;color:var(--muted);m
 @media (max-width: 360px) {
   .actionline { grid-template-columns: minmax(0, 1fr); }
 }
+
+.take-list { width:100%; border-collapse:collapse; margin-bottom:16px }
+.take-list th,.take-list td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line) }
+.take-list input[type=radio] { width:22px; min-height:22px; accent-color:var(--accent) }
+.take-list button[aria-pressed=true] { background:var(--accent); color:white }
+@media(max-width:510px){#tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}}

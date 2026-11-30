@@ -117,6 +117,8 @@ async function loadPeriod(outlet,month) {
     if (state) await flush();
     const result = await api('/api/state?' + new URLSearchParams({outlet,month}));
     state = Object.assign({counts:{},purchases:[],transfersIn:{},transfersOut:{},rawWaste:[],completedWaste:[],opening:{}},result.state || {},{outlet,month});
+    takeId = (closingTake() || state.stockTakes[0])?.id;
+    syncClosing();
     version = result.version;
     revision = stored = docIndex = 0;
     lastReport = null;
@@ -130,26 +132,31 @@ async function loadPeriod(outlet,month) {
     if (state) {byId('outlet').value = state.outlet;byId('month').value = state.month;}
   } finally {pane.inert = false;switching = false;}
 }
+let takeId;
+const currentTake = () => state.stockTakes.find(t => t.id === takeId);
+const closingTake = () => state.stockTakes.find(t => t.monthEnd);
+function syncClosing() { state.counts = closingTake()?.counts ?? {}; }
 function resetFilters() { group = ''; query = ''; limit = 15; }
 function render() {
   reportToken++;
-  const title = {counts:review ? 'Review stock count' : 'Closing stock count',movements:'Stock movements',cogs:'COGS report'};
+  const title = {counts:review ? 'Review stock count' : 'Stock count',usage:'Stock Usage',movements:'Stock movements',cogs:'COGS report'};
   byId('title').textContent = title[tab];
   document.querySelectorAll('#tabs button').forEach(btn => {
     if (btn.dataset.tab === tab) btn.setAttribute('aria-current','page');else btn.removeAttribute('aria-current');
   });
   byId('screen').replaceChildren();
   if (tab === 'counts') renderCounts();
+  if (tab === 'usage') renderUsage();
   if (tab === 'movements') renderMovements();
   if (tab === 'cogs') renderCogs();
 }
-const counted = id => Object.keys(state.counts[id] || {}).length > 0;
-function stockProgress() {
-  const count = catalog.items.filter(item => counted(item.id)).length;
+const counted = (id,counts) => Object.values(counts[id] || {}).some(v => v != null);
+function stockProgress(counts = state.counts) {
+  const count = catalog.items.filter(item => counted(item.id,counts)).length;
   return {count,total:catalog.items.length,left:catalog.items.length - count};
 }
 function updateProgress() {
-  const {count,total} = stockProgress();
+  const {count,total} = stockProgress(currentTake().counts);
   byId('count-progress').textContent = count + ' of ' + total + ' items counted';
   byId('count-bar').style.width = (total ? 100 * count / total : 0) + '%';
 }
@@ -163,7 +170,7 @@ function productList(items, rowMaker, {uncounted = false} = {}) {
   search.addEventListener('input', () => {query=search.value;limit=15;draw();});
   function draw() {
     const term = query.trim().toLowerCase();
-    const matches = items.filter(item => (!group || normCategory(item) === group) && (!uncounted || !counted(item.id)) && (item.name + ' ' + item.id).toLowerCase().includes(term));
+    const matches = items.filter(item => (!group || normCategory(item) === group) && (!uncounted || !counted(item.id,currentTake().counts)) && (item.name + ' ' + item.id).toLowerCase().includes(term));
     const list = field('div',{class:'sheet'});
     for (const item of matches.slice(0,limit)) list.append(rowMaker(item));
     if (!matches.length) list.append(paragraph('No matching items.','empty'));
@@ -174,7 +181,8 @@ function productList(items, rowMaker, {uncounted = false} = {}) {
   return field('div',{},filters,region);
 }
 function countRow(item,key) {
-  const values = state[key][item.id] || {};
+  const entries = key === 'counts' ? currentTake().counts : state[key];
+  const values = entries[item.id] || {};
   const total = field('span',{class:'amount'});
   const converted = paragraph('');
   const row = field('div',{class:'item'});
@@ -182,7 +190,7 @@ function countRow(item,key) {
   row.append(field('div',{class:'item-head'},field('strong',{},item.name),total),paragraph(desc,'meta'));
   const inputs = field('div',{class:'qty-fields'});
   function refresh() {
-    const line = state[key][item.id] || {};
+    const line = entries[item.id] || {};
     const has = Object.keys(line).length > 0;
     const qty = item.fields.reduce((sum,f) => sum + (line[f.key] ?? 0) * f.factor,0);
     total.textContent = has && item.price != null ? money(qty * item.price) : '—';
@@ -190,11 +198,15 @@ function countRow(item,key) {
   }
   for (const f of item.fields) {
     inputs.append(label(f.label,quantity(item.name + ' · ' + f.label,values[f.key], value => {
-      const line = state[key][item.id] ??= {};
+      const line = entries[item.id] ??= {};
       setKey(line,f.key,value);
-      if (!Object.keys(line).length) delete state[key][item.id];
+      if (!Object.keys(line).length) delete entries[item.id];
       refresh();
-      if (key === 'counts' && byId('count-progress')) updateProgress();
+      if (key === 'counts') {
+        updateProgress();
+        const confirmButton=byId('confirm-take');
+        if(confirmButton) confirmButton.disabled=!currentTake().monthEnd || stockProgress(entries).left>0;
+      }
       touch();
     })));
   }
@@ -202,12 +214,71 @@ function countRow(item,key) {
   refresh();
   return row;
 }
+function takeControls(screen) {
+  const day = field('input',{type:'date',min:state.month+'-01',max:state.month+'-'+periodEnd(),required:''});
+  day.value = defaultDate();
+  day.disabled = !!state.locked;
+  screen.append(field('div',{class:'inline-form block'},label('Stock take date',day),editButton('Start stock take',() => {
+    if (!day.reportValidity()) return;
+    const take = {id:crypto.randomUUID(),date:day.value,monthEnd:false,counts:{}};
+    state.stockTakes.push(take);
+    takeId=take.id; review=false; resetFilters(); touch(); render();
+  })));
+  if (!state.stockTakes.length) return;
+  const list=field('table',{class:'take-list'},field('thead',{},field('tr',{},field('th',{},'Stock take'),field('th',{},'Month End'))));
+  const rows=field('tbody');
+  for (const t of state.stockTakes) {
+    const pick=button(t.date,() => {takeId=t.id;review=false;resetFilters();render();});
+    pick.setAttribute('aria-pressed',String(t.id===takeId));
+    const radio=field('input',{type:'radio',name:'monthEnd','aria-label':'Month End for '+t.date});
+    radio.checked=t.monthEnd; radio.disabled=!!state.locked;
+    radio.onchange=() => {
+      state.stockTakes.forEach(other => {other.monthEnd=other===t;});
+      takeId=t.id; syncClosing();touch();render();
+    };
+    rows.append(field('tr',{},field('td',{},pick),field('td',{},radio)));
+  }
+  list.append(rows);screen.append(list);
+  const t=currentTake();
+  if(t) screen.append(field('div',{class:'section-line'},heading(t.date+(t.monthEnd?' · Month End':''),'h3'),
+    editButton('Delete take',() => {
+      if(!confirm('Delete the stock take for '+t.date+' and its counts?')) return;
+      state.stockTakes=state.stockTakes.filter(other=>other!==t);
+      takeId=(closingTake() || state.stockTakes[0])?.id;review=false;syncClosing();touch();render();
+    })));
+}
+function renderUsage() {
+  const takes=[...state.stockTakes].sort((a,b)=>a.date.localeCompare(b.date));
+  const screen=byId('screen');
+  if(!takes.length){screen.append(paragraph('Start a dated stock take to review usage.'));return;}
+  screen.append(productList(catalog.items,item=>{
+    const row=field('div',{class:'item'},heading(item.name,'h3'),paragraph(item.id+' · '+item.unit,'meta'));
+    let prev=null;
+    for(const take of takes){
+      const entry=take.counts[item.id];
+      const qty=counted(item.id,take.counts) ? item.fields.reduce((sum,f)=>sum+(entry[f.key]??0)*f.factor,0) : null;
+      const title=take.date+(take.monthEnd?' · Month End':'');
+      row.append(paragraph(title+' · '+(qty===null?'Not counted':num(qty)+' '+item.unit+' · '+money(qty*item.price)),'section-line'));
+      if(qty===null) continue;
+      if(prev){
+        const received=state.purchases.filter(d=>d.date>prev.date && d.date<=take.date)
+          .reduce((sum,d)=>sum+(d.items?.[item.id]??0),0);
+        const usage=prev.qty+received-qty;
+        row.append(paragraph('Usage from '+prev.date+' to '+take.date+': '+num(prev.qty)+' previous + '+num(received)+' received − '+num(qty)+' current = '+num(usage)+' '+item.unit+' · '+money(usage*item.price)));
+      }
+      prev={date:take.date,qty};
+    }
+    return row;
+  }));
+}
 function renderCounts() {
   const screen = byId('screen');
+  takeControls(screen);
+  if (!currentTake()) {screen.append(paragraph('Start a stock take, then choose the Month End take for COGS.'),field('button',{disabled:''},'Confirm stock count'));return;}
   screen.append(field('div',{class:'summary'},field('div',{class:'split'},field('strong',{id:'count-progress'}),button(review ? 'Return to count' : 'Review count',() => {review = !review;resetFilters();render();})),field('div',{class:'bar'},field('i',{id:'count-bar'}))));
   updateProgress();
   if (review) {
-    const {left} = stockProgress();
+    const {left} = stockProgress(currentTake().counts);
     screen.append(heading(left ? 'Items still to count' : 'Count complete'),paragraph(left ? 'Enter a quantity for each remaining item. Enter 0 when none is on hand.' : 'All catalog items have a recorded quantity.'));
     if (left) screen.append(productList(catalog.items,item => countRow(item,'counts'),{uncounted:true}));
     const actions = field('div',{class:'actions'});
@@ -222,7 +293,9 @@ function renderCounts() {
       touch();
       try {await flush();render();} catch (err) {state.locked=before;showNotice(err.message);render();}
     },'primary');
-    lockButton.disabled = left > 0 && !state.locked;
+    lockButton.disabled = !state.locked && (!currentTake().monthEnd || left > 0);
+    if (!state.locked && !currentTake().monthEnd) screen.append(paragraph('Choose the Month End take to confirm the period.'));
+    lockButton.id='confirm-take';
     actions.append(lockButton,button('View COGS',() => {tab='cogs';resetFilters();render();}));
     screen.append(actions);
   } else screen.append(productList(catalog.items,item => countRow(item,'counts')));

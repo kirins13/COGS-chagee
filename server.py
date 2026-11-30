@@ -1,5 +1,7 @@
 """Start the private Outlet Stock application with python server.py."""
 import argparse
+import calendar
+from datetime import date
 import collections
 import ipaddress
 import json
@@ -34,6 +36,45 @@ def config():
     if not template.is_file():
         raise SystemExit("Place the original workbook in private/template.xlsx or set TEMPLATE_PATH in .env.")
     return template
+
+
+def sync_stock_takes(state, catalog, *, migrate=False):
+    month = state["month"]
+    takes = state.get("stockTakes", [])
+    if not isinstance(takes, list):
+        raise ValueError("Stock takes must be a list.")
+    if migrate and not takes and state.get("counts"):
+        year, number = map(int, month.split("-"))
+        end = calendar.monthrange(year, number)[1]
+        takes = [{"id":"legacy-"+month, "date":f"{month}-{end}", "monthEnd":True, "counts":state["counts"]}]
+    allowed = {item["id"]:{f["key"] for f in item["fields"]} for item in catalog["items"]}
+    seen = set()
+    closing = None
+    for take in takes:
+        engine.mapping(take, "Stock take")
+        key = take.get("id")
+        if not isinstance(key,str) or not key or len(key)>128 or key in seen:
+            raise ValueError("Each stock take needs a unique ID.")
+        seen.add(key)
+        day = take.get("date")
+        if not isinstance(day,str) or not re.fullmatch(month+r"-\d{2}",day):
+            raise ValueError("Stock take date must be in the selected month.")
+        date.fromisoformat(day)
+        counts = engine.mapping(take.get("counts"), "Stock take counts")
+        for sku, entry in counts.items():
+            if sku not in allowed or engine.mapping(entry,"Count").keys() - allowed[sku]:
+                raise ValueError("Unknown item or unsupported count unit in stock take.")
+            for qty in entry.values():
+                if qty is not None:
+                    engine.number(qty,"Quantity")
+        if type(take.get("monthEnd")) is not bool:
+            raise ValueError("Month End must be true or false.")
+        if take["monthEnd"]:
+            if closing is not None:
+                raise ValueError("Choose only one Month End stock take.")
+            closing = counts
+    state["stockTakes"] = takes
+    state["counts"] = closing if closing is not None else {}
 
 
 class App(ThreadingHTTPServer):
@@ -157,6 +198,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(state,dict):
                 raise ValueError("Invalid report data.")
             self.period(state)
+            sync_stock_takes(state,app.catalog,migrate="stockTakes" not in state)
             return self.reply(200,engine.report(app.template,state))
         if action == ("POST","/api/ocr-do"):
             data = self.body(maximum=4*((ocr.MAX_PDF_BYTES+2)//3)+1024)
@@ -196,6 +238,10 @@ class Handler(BaseHTTPRequestHandler):
                 if previous["version"] != version:
                     raise Conflict("Another device saved changes. Reload this period.")
                 prior = previous["state"]
+                if prior.get("stockTakes") and "stockTakes" not in state:
+                    raise Conflict("Reload the app before editing dated stock takes.")
+                sync_stock_takes(prior,app.catalog,migrate=True)
+                sync_stock_takes(state,app.catalog,migrate="stockTakes" not in state)
                 locked = state.get("locked",False)
                 if type(locked) is not bool:
                     raise ValueError("Invalid period status.")
@@ -205,6 +251,8 @@ class Handler(BaseHTTPRequestHandler):
                         {k:v for k,v in prior.items() if k not in omit} != {k:v for k,v in state.items() if k not in omit}):
                         raise Conflict("Reopen the period with a reason before editing a confirmed count.")
                 if locked and not prior.get("locked"):
+                    if not any(t["monthEnd"] for t in state["stockTakes"]):
+                        raise ValueError("Choose a Month End stock take before confirming.")
                     counts = state.get("counts",{})
                     for item in app.catalog["items"]:
                         entry = counts.get(item["id"],{})
@@ -214,6 +262,7 @@ class Handler(BaseHTTPRequestHandler):
                 new_version=app.store.save(outlet,month,version,state)
                 return self.reply(200,{"state":state,"version":new_version})
             record = app.store.read(outlet,month)
+            sync_stock_takes(record["state"],app.catalog,migrate=True)
             if action == ("GET","/api/state"):
                 return self.reply(200,record)
             if action == ("GET","/api/export"):
