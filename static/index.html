@@ -13,7 +13,7 @@
   <script defer src="/static/app.js"></script>
 </head>
 <body>
-  <header class="mast"><div class="mast-inner"><button id="menu-toggle" aria-label="Open navigation menu" aria-haspopup="dialog" aria-controls="mobile-menu" aria-expanded="false" hidden><span aria-hidden="true">☰</span> Menu</button><div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>Outlet Stock</div><button id="logout" type="button" hidden>Sign out</button></div></header>
+  <header class="mast"><div class="mast-inner"><button id="menu-toggle" aria-label="Open navigation menu" aria-haspopup="dialog" aria-controls="mobile-menu" aria-expanded="false" hidden><span aria-hidden="true">☰</span> Menu</button><div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>Outlet Stock</div><button id="users-btn" type="button" hidden>Users</button><button id="logout" type="button" hidden>Sign out</button></div></header>
   <dialog id="mobile-menu" aria-labelledby="menu-title">
     <div class="menu-heading"><strong id="menu-title">Outlet Stock</strong><button id="menu-close" aria-label="Close navigation menu">×</button></div>
   </dialog>
@@ -22,9 +22,30 @@
     <p id="boot" role="status">Opening workspaceâ€¦</p>
     <section id="login" class="auth" hidden>
       <div class="auth-title"><h1>Open your stock book</h1><p>Sign in to count stock and manage outlet records.</p></div>
-      <form id="login-form"><label>Workspace password<input name="password" type="password" autocomplete="current-password" required></label><button class="primary" type="submit">Sign in</button></form>
+      <form id="login-form"><label>Username<input name="username" autocomplete="username" required></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label><button class="primary" type="submit">Sign in</button></form>
     </section>
+    <section id="password-screen" class="auth" hidden>
+      <h1>Change password</h1><p>Choose a new password of 12 to 256 characters.</p>
+      <form id="password-form">
+        <label>Current password<input name="current" type="password" autocomplete="current-password" required></label>
+        <label>New password<input name="newPassword" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+        <button type="submit" class="primary">Save password</button>
+        <button id="cancel-password" type="button">Back to workspace</button>
+      </form>
+    </section>
+    <dialog id="users-panel" aria-labelledby="users-title">
+      <div class="section-line"><h2 id="users-title">Outlet users</h2><button id="close-users" type="button">Close</button></div>
+      <p id="user-status" role="status"></p>
+      <form id="create-user" class="block">
+        <label>New username<input name="username" required minlength="3" maxlength="64" autocomplete="off"></label>
+        <label>Assigned outlet<select name="outlet" required></select></label>
+        <button type="submit">Create outlet account</button>
+      </form>
+      <section id="temporary-secret" hidden><label>Temporary password · share privately<input readonly autocomplete="off"></label><button id="dismiss-secret" type="button">Dismiss</button></section>
+      <div id="users-list"></div>
+    </dialog>
     <div id="workspace" hidden>
+      <button id="change-password" class="section-btn" type="button">Change password</button>
       <div class="context"><label>Outlet<select id="outlet"></select></label><label>Month<input id="month" type="month" required></label></div>
       <div id="desktop-menu"><nav id="tabs" aria-label="Workspace views"><button data-tab="counts">Stock count</button><button data-tab="movements">Movements</button><button data-tab="usage">Stock Usage</button><button data-tab="cogs">COGS</button></nav></div>
       <div class="title-line"><h1 id="title">Closing stock count</h1><span id="save-status" role="status"></span></div>

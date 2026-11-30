@@ -141,6 +141,10 @@ class Handler(BaseHTTPRequestHandler):
         outlet, month = data.get("outlet"), data.get("month")
         if not isinstance(outlet,str) or outlet not in self.server.catalog["outlets"]:
             raise ValueError("Select an outlet from the workbook.")
+        if self.user["role"]=="outlet" and outlet!=self.user["outlet"]:
+            raise PermissionError("This outlet is outside your workspace.")
+        if outlet!=engine.ACTIVE_OUTLET and not self.server.store.registered(outlet):
+            raise PermissionError("Create or activate an outlet account before opening this workspace.")
         if not isinstance(month,str) or not re.fullmatch(r"20[0-9]{2}-(0[1-9]|1[0-2])",month):
             raise ValueError("Select a valid reporting month.")
         return outlet,month
@@ -167,14 +171,18 @@ class Handler(BaseHTTPRequestHandler):
             if file.is_file():
                 return self.reply(200,file.read_bytes(),mime)
         token = self.token()
+        self.user = app.store.caller(token) if token else None
         if action == ("GET","/api/session"):
-            return self.reply(200,{"authenticated":bool(token and app.store.authenticated(token)),"setupRequired":not app.store.initialized(),"canSetup":local_setup})
+            return self.reply(200,{"authenticated":bool(self.user),"setupRequired":not app.store.initialized(),"canSetup":local_setup,**(self.user or {})})
         if action in (("POST","/api/setup"),("POST","/api/login")):
-            password = self.body().get("password")
+            data = self.body()
+            password = data.get("password")
+            username = data.get("username")
             if path.path.endswith("setup"):
                 if not local_setup:
                     return self.error(403,"Set up the owner account on the server computer first.")
                 app.store.setup(password)
+                username = "admin"
             else:
                 with app.lock:
                     now = time.monotonic()
@@ -183,16 +191,43 @@ class Handler(BaseHTTPRequestHandler):
                     if len(app.attempts)>=15:
                         return self.error(429,"Too many sign-in attempts. Try again in two minutes.")
                     app.attempts.append(now)
-                if not app.store.login(password):
-                    return self.error(401,"Incorrect password.")
-            return self.reply(200,{"authenticated":True},headers=self.cookie(app.store.session(),43200))
-        if not token or not app.store.authenticated(token):
+            session=app.store.login(username,password)
+            if not session:
+                return self.error(401,"Incorrect username or password.")
+            return self.reply(200,{"authenticated":True},headers=self.cookie(session,43200))
+        if not self.user:
             return self.error(401,"Sign in to continue.")
         if action == ("POST","/api/logout"):
             app.store.logout(token)
             return self.reply(200,{"authenticated":False},headers=self.cookie("",0))
+        if action == ("POST","/api/change-password"):
+            data=self.body()
+            app.store.change_password(self.user["id"],data.get("currentPassword"),data.get("newPassword"),token)
+            return self.reply(200,{"changed":True})
+        if self.user["mustChangePassword"]:
+            return self.error(403,"Change your temporary password to continue.")
+        if path.path=="/api/users" or path.path.startswith("/api/users/"):
+            if self.user["role"]!="admin":
+                return self.error(403,"Administrator access required.")
+            if action==("GET","/api/users"):
+                return self.reply(200,{"users":app.store.users()})
+            if action==("POST","/api/users"):
+                data=self.body()
+                if data.get("outlet") not in app.catalog["outlets"]:
+                    raise ValueError("Choose an outlet from the catalog.")
+                temporary=app.store.create_user(data.get("username"),data["outlet"])
+                return self.reply(201,{"temporaryPassword":temporary})
+            match=re.fullmatch(r"/api/users/(\d{1,18})(?:/(reset-password|set-active))?",path.path)
+            if match:
+                operation=match[2]
+                if self.command=="DELETE" and operation is None:
+                    return self.reply(200,app.store.manage_user(int(match[1]),"delete"))
+                if self.command=="POST" and operation:
+                    return self.reply(200,app.store.manage_user(int(match[1]),operation,self.body().get("active")))
+            return self.error(404,"Unknown account action.")
         if action == ("GET","/api/catalog"):
-            return self.reply(200,app.catalog)
+            outlets=app.catalog["outlets"] if self.user["role"]=="admin" else [self.user["outlet"]]
+            return self.reply(200,{**app.catalog,"outlets":outlets,"defaultOutlet":self.user["outlet"] or engine.ACTIVE_OUTLET})
         if action == ("POST","/api/report"):
             state = self.body().get("state",{})
             if not isinstance(state,dict):
@@ -275,6 +310,8 @@ class Handler(BaseHTTPRequestHandler):
             self.dispatch()
         except Conflict as exc:
             self.error(409,str(exc))
+        except PermissionError as exc:
+            self.error(403,str(exc))
         except (ValueError,TypeError,KeyError,ArithmeticError) as exc:
             self.error(400,str(exc)[:240])
         except (BrokenPipeError,ConnectionResetError):
@@ -283,7 +320,7 @@ class Handler(BaseHTTPRequestHandler):
             LOG.exception("Request failed")
             self.error(500,"Request failed. Check the server log.")
 
-    do_GET = do_POST = do_PUT = handle_app
+    do_GET = do_POST = do_PUT = do_DELETE = handle_app
 
 
 if __name__ == "__main__":

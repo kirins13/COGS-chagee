@@ -121,6 +121,7 @@ async function loadPeriod(outlet,month) {
     syncClosing();
     version = result.version;
     revision = stored = docIndex = 0;
+    scanResult = null;
     lastReport = null;
     review = false;
     resetFilters();
@@ -554,6 +555,9 @@ function showReport(report) {
 function showLogin(mode,remoteSetup=false) {
   authMode=mode;
   byId('boot').hidden=true;byId('login').hidden=false;byId('workspace').hidden=true;byId('logout').hidden=true;
+  const username=byId('login-form').elements.username;
+  username.readOnly=mode==='setup';
+  if(username.readOnly) username.value='admin';
   const title=byId('login').querySelector('h1');
   const desc=byId('login').querySelector('p');
   const password=byId('login-form').elements.password;
@@ -572,11 +576,89 @@ async function startWorkspace() {
   if (!catalog.outlets?.length) throw new Error('The workbook contains no selectable outlets.');
   const outlet=byId('outlet');
   outlet.replaceChildren(...catalog.outlets.map(name => new Option(name,name)));
+  outlet.value=catalog.defaultOutlet;
+  outlet.disabled=account.role!=='admin';
+  byId('users-btn').hidden=account.role!=='admin';
+  byId('password-screen').hidden=true;
   const month=byId('month');month.value=catalog.month || '2026-11';
   byId('login').hidden=true;byId('workspace').hidden=false;byId('boot').hidden=true;byId('logout').hidden=false;
   positionNavigation();
   await loadPeriod(outlet.value,month.value);
 }
+let account;
+async function openAccount() {
+  account=await api('/api/session');
+  if(!account.authenticated) return showLogin(account.setupRequired && account.canSetup?'setup':'login',account.setupRequired && !account.canSetup);
+  if(account.mustChangePassword) return showPassword();
+  await startWorkspace();
+}
+function showPassword() {
+  byId('login').hidden=true;byId('workspace').hidden=true;byId('boot').hidden=true;
+  byId('users-btn').hidden=true;byId('logout').hidden=false;byId('password-screen').hidden=false;
+  byId('cancel-password').hidden=account.mustChangePassword;
+  positionNavigation();byId('password-form').elements.current.focus();
+}
+byId('change-password').onclick=async()=>{try{await flush();clearNotice();showPassword();}catch(err){showNotice(err.message);}};
+byId('cancel-password').onclick=()=>{byId('password-form').reset();location.reload();};
+byId('password-form').onsubmit=async event=>{
+  event.preventDefault();
+  const form=event.currentTarget,save=form.querySelector('[type=submit]');
+  save.disabled=true;
+  try{
+    await api('/api/change-password','POST',{currentPassword:form.elements.current.value,newPassword:form.elements.newPassword.value});
+    form.reset();location.reload();
+  }catch(err){showNotice(err.message);}finally{save.disabled=false;}
+};
+const usersPanel=byId('users-panel');
+const userStatus=byId('user-status');
+function clearSecret(){byId('temporary-secret').hidden=true;byId('temporary-secret').querySelector('input').value='';}
+function revealSecret(result){
+  if(!result.temporaryPassword)return;
+  const area=byId('temporary-secret');area.hidden=false;
+  area.querySelector('input').value=result.temporaryPassword;
+  area.scrollIntoView({block:'nearest'});
+}
+async function refreshUsers(){
+  const {users}=await api('/api/users');
+  const list=byId('users-list');list.replaceChildren();
+  for(const user of users){
+    const row=field('section',{class:'item'},heading(user.username,'h3'),paragraph([user.role,user.outlet,user.active?'Active':'Inactive',user.mustChangePassword?'Password change required':''].filter(Boolean).join(' · ')));
+    if(user.role==='outlet'){
+      const perform=async (op,question,body)=>{
+        if(!confirm(question+' '+user.username+'?'))return;
+        try{
+          clearSecret();
+          const result=await api('/api/users/'+user.id+(op?'/'+op:''),op?'POST':'DELETE',body);
+          userStatus.textContent='Account updated.';
+          revealSecret(result);await refreshUsers();
+        }catch(err){userStatus.textContent=err.message;}
+      };
+      row.append(field('div',{class:'actions'},
+        button('Reset password',()=>perform('reset-password','Reset password for',{})),
+        button(user.active?'Deactivate':'Activate',()=>perform('set-active',user.active?'Deactivate':'Activate',{active:!user.active})),
+        button('Delete',()=>perform('', 'Delete account',undefined))));
+    }
+    list.append(row);
+  }
+}
+byId('users-btn').onclick=async()=>{
+  const form=byId('create-user');
+  try{
+    await flush();form.reset();form.elements.outlet.replaceChildren(...catalog.outlets.map(o=>new Option(o,o)));
+    userStatus.textContent='';clearSecret();usersPanel.showModal();await refreshUsers();
+  }catch(err){if(usersPanel.open)userStatus.textContent=err.message;else showNotice(err.message);}
+};
+byId('create-user').onsubmit=async event=>{
+  event.preventDefault();const form=event.currentTarget, submit=form.querySelector('button');submit.disabled=true;
+  try{
+    clearSecret();const result=await api('/api/users','POST',{username:form.elements.username.value,outlet:form.elements.outlet.value});
+    userStatus.textContent='Account created. Share the temporary password before closing this screen.';
+    revealSecret(result);form.reset();await refreshUsers();
+  }catch(err){userStatus.textContent=err.message;}finally{submit.disabled=false;}
+};
+byId('close-users').onclick=()=>{clearSecret();usersPanel.close();};
+byId('dismiss-secret').onclick=clearSecret;
+usersPanel.addEventListener('close',clearSecret);
 const mobileWidth = matchMedia('(max-width: 700px)');
 const menu = byId('mobile-menu');
 const menuToggle = byId('menu-toggle');
@@ -611,7 +693,7 @@ byId('login-form').addEventListener('submit',async event => {
   event.preventDefault();
   const form=event.currentTarget;
   const submit=form.querySelector('button');submit.disabled=true;
-  try {clearNotice();await api('/api/' + authMode,'POST',{password:form.elements.password.value});form.reset();await startWorkspace();}
+  try {clearNotice();await api('/api/' + authMode,'POST',{username:form.elements.username.value,password:form.elements.password.value});form.reset();await openAccount();}
   catch (err) {showNotice(err.message);}finally{submit.disabled=false;}
 });
 byId('logout').addEventListener('click',async () => {
@@ -619,8 +701,6 @@ byId('logout').addEventListener('click',async () => {
 });
 (async () => {
   try {
-    const s=await api('/api/session');
-    if (s.authenticated) await startWorkspace();
-    else showLogin(s.setupRequired && s.canSetup ? 'setup':'login',s.setupRequired && !s.canSetup);
+    await openAccount();
   } catch(err) {byId('boot').textContent='Unable to open workspace.';showNotice(err.message);}
 })();

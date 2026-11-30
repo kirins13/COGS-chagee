@@ -95,9 +95,10 @@ def _catalog(path, size, modified):
             items.append(dict(id=str(sku),name=name.strip(),spec=spec or "",unit=unit,category=CATEGORY[group],
                               price=p[0],purchasePrice=doc_price,fields=fields(r[9],spec,unit),row=n,doRow=doc_row))
         listed = cached["list"].iter_rows(min_row=5,min_col=2,max_col=2,values_only=True)
-        if not any(name == ACTIVE_OUTLET for (name,) in listed):
+        outlets=list(dict.fromkeys(name for (name,) in listed if name))
+        if ACTIVE_OUTLET not in outlets:
             raise ValueError("The template is missing " + ACTIVE_OUTLET)
-        result = dict(items=items, categories=list(CATEGORY.values()), outlets=[ACTIVE_OUTLET])
+        result = dict(items=items, categories=list(CATEGORY.values()), outlets=outlets)
         for key,sheet,last in (("rawWaste",RAW,71),("completedWaste",FINISHED,189)):
             entries=[]
             for n,row in enumerate(cached[sheet].iter_rows(min_row=3,max_row=last,max_col=5,values_only=True),3):
@@ -393,7 +394,7 @@ def export(template,state):
                         address=cell.get("r","")
                         if re.fullmatch(r"B\d+",address) and int(address[1:])>=5:
                             values[sheet][address]=None
-                    values[sheet]["B5"]=ACTIVE_OUTLET
+                    values[sheet]["B5"]=state["outlet"]
                 if values[sheet] or caches[sheet]:
                     data=patch_sheet(data,values[sheet],caches[sheet],days if sheet=="COGS" else None)
             elif info.filename=="xl/workbook.xml":

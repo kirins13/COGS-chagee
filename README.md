@@ -27,6 +27,8 @@ The photo is sent to Google only while it is being read. The key stays on the se
 
 ## Data and access
 
+Sign in as `admin` using the existing owner password after upgrading. Existing sessions require a new sign-in. Bond Square is available to the administrator immediately. Use **Users** to create an account for another outlet before opening its workspace. Share the generated temporary password privately with the account holder while the creation or reset result is on screen. Users must replace it on first sign-in. Resetting, disabling or deleting an account revokes its sessions. Removing the last active outlet account closes access to that workspace and retains its saved periods.
+
 The default installation saves each outlet/month and its revision history in `private/stock.sqlite3`. Back up the private folder when the app is stopped. To use PostgreSQL on a new installation, configure `DATABASE_URL` in `.env` before the first launch. Switching databases selects a separate data store. Account and period data stay in the database originally used. Back up a PostgreSQL deployment with its database backup tools.
 
 The app works without an external API key. Store any database credentials and service secrets in the server environment or the ignored `.env` file. Keep the original template, database, exports and TLS keys outside Git.

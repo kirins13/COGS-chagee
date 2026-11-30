@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import sqlite3
 import time
@@ -19,6 +20,17 @@ class Store:
         self.directory.mkdir(parents=True, exist_ok=True)
         self.url = database_url
         with self.connect() as db:
+            if self.url:
+                db("SELECT pg_advisory_xact_lock(72640321)")
+            else:
+                db("BEGIN IMMEDIATE")
+            identity = "BIGSERIAL PRIMARY KEY" if self.url else "INTEGER PRIMARY KEY AUTOINCREMENT"
+            db(f"""CREATE TABLE IF NOT EXISTS users (
+                id {identity}, username TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, digest TEXT NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('admin','outlet')), outlet TEXT,
+                active INTEGER NOT NULL DEFAULT 1, must_change_password INTEGER NOT NULL,
+                created_at BIGINT NOT NULL, CHECK((role='admin' AND outlet IS NULL) OR (role='outlet' AND outlet IS NOT NULL)))""")
+            db("CREATE UNIQUE INDEX IF NOT EXISTS single_admin ON users(role) WHERE role='admin'")
             for statement in (
                 "CREATE TABLE IF NOT EXISTS owner (id INTEGER PRIMARY KEY, salt TEXT NOT NULL, digest TEXT NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expires BIGINT NOT NULL)",
@@ -27,6 +39,14 @@ class Store:
                 "CREATE TABLE IF NOT EXISTS aliases (name TEXT PRIMARY KEY, sku TEXT NOT NULL, updated BIGINT NOT NULL)",
             ):
                 db(statement)
+            columns = (db("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='sessions'").fetchall()
+                       if self.url else [(r[1],) for r in db("PRAGMA table_info(sessions)").fetchall()])
+            if ("user_id",) not in columns:
+                db("ALTER TABLE sessions ADD COLUMN user_id INTEGER REFERENCES users(id)")
+            db("DELETE FROM sessions WHERE user_id IS NULL")
+            db("""INSERT INTO users(username,salt,digest,role,outlet,must_change_password,created_at)
+                  SELECT 'admin',salt,digest,'admin',NULL,0,? FROM owner
+                  WHERE id=1 AND NOT EXISTS(SELECT 1 FROM users WHERE role='admin')""",(int(time.time()),))
 
     @contextmanager
     def connect(self):
@@ -45,7 +65,7 @@ class Store:
 
     def initialized(self):
         with self.connect() as db:
-            return bool(db("SELECT id FROM owner WHERE id=1").fetchone())
+            return bool(db("SELECT id FROM users WHERE role='admin'").fetchone())
 
     def aliases(self):
         """Saved printed-name -> workbook item mappings, learned from corrections."""
@@ -66,32 +86,104 @@ class Store:
         with self.connect() as db:
             if not db("INSERT INTO owner VALUES (1,?,?) ON CONFLICT(id) DO NOTHING", (salt.hex(),digest)).rowcount:
                 raise Conflict("An owner already exists.")
+            db("""INSERT INTO users(username,salt,digest,role,must_change_password,created_at)
+                  VALUES ('admin',?,?,'admin',0,?)""",(salt.hex(),digest,int(time.time())))
 
     @staticmethod
     def derive(password, salt):
         return hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 600000).hex()
 
-    def login(self, password):
-        with self.connect() as db:
-            user = db("SELECT salt,digest FROM owner WHERE id=1").fetchone()
-        return bool(user and isinstance(password,str) and len(password)<=256 and
-                    hmac.compare_digest(user[1], self.derive(password, bytes.fromhex(user[0]))))
-
-    def session(self):
+    def login(self, username, password):
+        if not isinstance(username,str) or not isinstance(password,str) or len(password)>256:
+            return None
         token = secrets.token_urlsafe(32)
         now = int(time.time())
         with self.connect() as db:
+            sql = "SELECT id,salt,digest FROM users WHERE username=? AND active=1"
+            user = db(sql + (" FOR UPDATE" if self.url else ""),(username.lower(),)).fetchone()
+            digest=self.derive(password,bytes.fromhex(user[1]) if user else bytes(16))
+            if not user or not hmac.compare_digest(user[2],digest):
+                return None
             db("DELETE FROM sessions WHERE expires<=?", (now,))
-            db("INSERT INTO sessions VALUES (?,?)", (self.key(token), now+43200))
+            inserted=db("""INSERT INTO sessions(token,expires,user_id)
+                           SELECT ?,?,id FROM users WHERE id=? AND active=1 AND digest=?""",
+                        (self.key(token),now+43200,user[0],digest))
+            if not inserted.rowcount:
+                return None
         return token
 
     @staticmethod
     def key(token):
         return hashlib.sha256(token.encode()).hexdigest()
 
-    def authenticated(self, token):
+    def caller(self, token):
         with self.connect() as db:
-            return bool(db("SELECT 1 FROM sessions WHERE token=? AND expires>?", (self.key(token),int(time.time()))).fetchone())
+            row=db("""SELECT u.id,u.username,u.role,u.outlet,u.must_change_password
+                      FROM sessions s JOIN users u ON u.id=s.user_id
+                      WHERE s.token=? AND s.expires>? AND u.active=1""",(self.key(token),int(time.time()))).fetchone()
+        return dict(id=row[0],username=row[1],role=row[2],outlet=row[3],mustChangePassword=bool(row[4])) if row else None
+
+    def registered(self,outlet):
+        with self.connect() as db:
+            return bool(db("SELECT 1 FROM users WHERE outlet=? AND active=1",(outlet,)).fetchone())
+
+    def users(self):
+        with self.connect() as db:
+            rows=db("SELECT id,username,role,outlet,active,must_change_password,created_at FROM users ORDER BY username").fetchall()
+        return [dict(id=r[0],username=r[1],role=r[2],outlet=r[3],active=bool(r[4]),mustChangePassword=bool(r[5]),created_at=r[6]) for r in rows]
+
+    def new_credentials(self):
+        temporary=secrets.token_urlsafe(18)
+        salt=secrets.token_bytes(16)
+        return temporary,salt.hex(),self.derive(temporary,salt)
+
+    def create_user(self,username,outlet):
+        if not isinstance(username,str) or not re.fullmatch(r"[A-Za-z0-9._-]{3,64}",username):
+            raise ValueError("Use 3–64 letters, numbers, dots, underscores or dashes for the username.")
+        temporary,salt,digest=self.new_credentials()
+        with self.connect() as db:
+            created=db("""INSERT INTO users(username,salt,digest,role,outlet,must_change_password,created_at)
+                          VALUES (?,?,?,'outlet',?,1,?) ON CONFLICT(username) DO NOTHING""",
+                       (username.lower(),salt,digest,outlet,int(time.time())))
+            if not created.rowcount:
+                raise Conflict("This username is already in use.")
+        return temporary
+
+    def manage_user(self,user_id,action,active=None):
+        with self.connect() as db:
+            sql = "SELECT role FROM users WHERE id=?"
+            row=db(sql + (" FOR UPDATE" if self.url else ""),(user_id,)).fetchone()
+            if not row:
+                raise ValueError("User not found.")
+            if row[0]=="admin":
+                raise PermissionError("Use Change password to manage the administrator's own credentials.")
+            if action=="set-active":
+                if type(active) is not bool:
+                    raise ValueError("Choose an active status.")
+                db("UPDATE users SET active=? WHERE id=?",(int(active),user_id))
+                if active:
+                    return {}
+            db("DELETE FROM sessions WHERE user_id=?",(user_id,))
+            if action=="delete":
+                db("DELETE FROM users WHERE id=?",(user_id,))
+            if action=="reset-password":
+                temporary,salt,digest=self.new_credentials()
+                db("UPDATE users SET salt=?,digest=?,must_change_password=1 WHERE id=?",(salt,digest,user_id))
+                return {"temporaryPassword":temporary}
+        return {}
+
+    def change_password(self,user_id,current,new,token):
+        if not isinstance(new,str) or not 12<=len(new)<=256 or current==new:
+            raise ValueError("Choose a different password of 12 to 256 characters.")
+        with self.connect() as db:
+            row=db("SELECT salt,digest FROM users WHERE id=? AND active=1",(user_id,)).fetchone()
+            if not row or not isinstance(current,str) or len(current)>256 or not hmac.compare_digest(row[1],self.derive(current,bytes.fromhex(row[0]))):
+                raise PermissionError("Incorrect current password.")
+            salt=secrets.token_bytes(16)
+            if not db("UPDATE users SET salt=?,digest=?,must_change_password=0 WHERE id=? AND digest=? AND active=1",
+                      (salt.hex(),self.derive(new,salt),user_id,row[1])).rowcount:
+                raise Conflict("Credentials changed. Sign in again.")
+            db("DELETE FROM sessions WHERE user_id=? AND token<>?",(user_id,self.key(token)))
 
     def logout(self, token):
         with self.connect() as db:
