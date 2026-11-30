@@ -251,15 +251,20 @@ function renderUsage() {
   const takes=[...state.stockTakes].sort((a,b)=>a.date.localeCompare(b.date));
   const screen=byId('screen');
   if(!takes.length){screen.append(paragraph('Start a dated stock take to review usage.'));return;}
-  screen.append(productList(catalog.items,item=>{
+  const items=catalog.items.filter(item=>takes.some(take=>counted(item.id,take.counts)));
+  if (!items.length) {
+    screen.append(paragraph('Count an item in Stock count to see it here.'));
+    return;
+  }
+  screen.append(productList(items,item=>{
     const row=field('div',{class:'item'},heading(item.name,'h3'),paragraph(item.id+' · '+item.unit,'meta'));
     let prev=null;
     for(const take of takes){
+      if (!counted(item.id,take.counts)) continue;
       const entry=take.counts[item.id];
-      const qty=counted(item.id,take.counts) ? item.fields.reduce((sum,f)=>sum+(entry[f.key]??0)*f.factor,0) : null;
+      const qty=item.fields.reduce((sum,f)=>sum+(entry[f.key]??0)*f.factor,0);
       const title=take.date+(take.monthEnd?' · Month End':'');
-      row.append(paragraph(title+' · '+(qty===null?'Not counted':num(qty)+' '+item.unit+' · '+money(qty*item.price)),'section-line'));
-      if(qty===null) continue;
+      row.append(paragraph(title+' · '+(num(qty)+' '+item.unit+' · '+money(qty*item.price)),'section-line'));
       if(prev){
         const received=state.purchases.filter(d=>d.date>prev.date && d.date<=take.date)
           .reduce((sum,d)=>sum+(d.items?.[item.id]??0),0);
@@ -569,12 +574,36 @@ async function startWorkspace() {
   outlet.replaceChildren(...catalog.outlets.map(name => new Option(name,name)));
   const month=byId('month');month.value=catalog.month || '2026-11';
   byId('login').hidden=true;byId('workspace').hidden=false;byId('boot').hidden=true;byId('logout').hidden=false;
+  positionNavigation();
   await loadPeriod(outlet.value,month.value);
 }
+const mobileWidth = matchMedia('(max-width: 700px)');
+const menu = byId('mobile-menu');
+const menuToggle = byId('menu-toggle');
+function positionNavigation() {
+  if (menu.open) menu.close();
+  const parent = mobileWidth.matches ? menu : byId('desktop-menu');
+  parent.append(byId('tabs'));
+  menuToggle.hidden = !mobileWidth.matches || byId('workspace').hidden;
+}
+mobileWidth.addEventListener('change',positionNavigation);
+menuToggle.addEventListener('click',() => {
+  menu.showModal();
+  menuToggle.setAttribute('aria-expanded','true');
+  menu.querySelector('[aria-current="page"]')?.focus();
+});
+menu.addEventListener('close',()=>menuToggle.setAttribute('aria-expanded','false'));
+byId('menu-close').addEventListener('click',()=>menu.close());
+menu.addEventListener('click',event=>{
+  if (event.target!==menu) return;
+  const bounds=menu.getBoundingClientRect();
+  if(event.clientX>bounds.right || event.clientY>bounds.bottom) menu.close();
+});
 byId('tabs').addEventListener('click',event => {
   const next=event.target.closest('[data-tab]')?.dataset.tab;
   if (!next || !state) return;
   tab=next;review=false;resetFilters();render();
+  if(menu.open) menu.close();
 });
 byId('outlet').addEventListener('change',() => loadPeriod(byId('outlet').value,byId('month').value));
 byId('month').addEventListener('change',() => {wasteDay=1;loadPeriod(byId('outlet').value,byId('month').value);});
