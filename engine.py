@@ -18,7 +18,8 @@ from functools import lru_cache
 from pathlib import Path
 
 from lxml import etree as ET
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter, column_index_from_string
 from openpyxl.utils.datetime import to_excel
 
@@ -443,6 +444,38 @@ def patch_sheet(data, values, caches, daily_divisor=None, date_style=None):
     if daily_divisor and daily_divisor!=30:
         cell_at("B22").find(XML+"f").text=f"G20/{daily_divisor}"
     return ET.tostring(root,encoding="UTF-8",xml_declaration=True,standalone=True)
+
+
+def export_stock_count(catalog, outlet, take):
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Stock count"
+    sheet.append(["Outlet", outlet])
+    sheet.append(["Stock take date", date.fromisoformat(take["date"])])
+    sheet["B2"].number_format = "dd/mm/yyyy"
+    sheet.append(["Month end", "Yes" if take["monthEnd"] else "No"])
+    sheet.append([])
+    sheet.append(["Item code", "Item", "Category", "Specification", "Cartons", "Full units",
+                  "Full unit label", "Loose quantity", "Loose unit label", "Total quantity", "Unit"])
+    for item in catalog["items"]:
+        counts = take["counts"].get(item["id"], {})
+        labels = {f["key"]: f["label"] for f in item["fields"]}
+        quantities = [counts[f["key"]] * f["factor"] for f in item["fields"]
+                      if counts.get(f["key"]) is not None]
+        sheet.append([item["id"], item["name"], item["category"], item["spec"],
+                      counts.get("carton"), counts.get("pack"), labels.get("pack"),
+                      counts.get("loose"), labels.get("loose"), sum(quantities) if quantities else None,
+                      item["unit"]])
+    for cell in sheet[5]:
+        cell.fill = PatternFill("solid", fgColor="104832")
+        cell.font = Font(bold=True, color="FFFFFF")
+    for col, width in enumerate((18,44,24,32,12,14,22,18,22,18,12),1):
+        sheet.column_dimensions[get_column_letter(col)].width = width
+    sheet.freeze_panes = "C6"
+    sheet.auto_filter.ref = f"A5:K{sheet.max_row}"
+    result = io.BytesIO()
+    workbook.save(result)
+    return result.getvalue()
 
 
 def export(template,state):

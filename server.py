@@ -319,8 +319,21 @@ class Handler(BaseHTTPRequestHandler):
             if action == ("GET","/api/export"):
                 if self.user["role"] == "staff":
                     raise PermissionError("Staff cannot export workbooks.")
-                blob = engine.export(app.template,record["state"])
-                return self.reply(200,blob,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",{"Content-Disposition":f'attachment; filename="Operations COGS - {month}.xlsx"'})
+                query = parse_qs(path.query,keep_blank_values=True)
+                kind = query.get("kind",["full"])
+                if kind == ["count"]:
+                    selected = query.get("take",[])
+                    take = next((t for t in record["state"]["stockTakes"] if selected == [t["id"]]),None)
+                    if take is None:
+                        raise ValueError("Choose a stock count from this outlet and month.")
+                    blob = engine.export_stock_count(app.catalog,outlet,take)
+                    filename = "Stock count - " + take["date"]
+                elif kind == ["full"]:
+                    blob = engine.export(app.template,record["state"])
+                    filename = "Operations COGS - " + month
+                else:
+                    raise ValueError("Choose a valid export type.")
+                return self.reply(200,blob,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",{"Content-Disposition":f'attachment; filename="{filename}.xlsx"'})
         self.error(404,"Page not found.")
 
     def handle_app(self):

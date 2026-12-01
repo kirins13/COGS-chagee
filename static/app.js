@@ -119,6 +119,8 @@ async function loadPeriod(outlet,month) {
     const result = await api('/api/state?' + new URLSearchParams({outlet,month}));
     state = Object.assign({counts:{},purchases:[],transfersIn:{},transfersOut:{},rawWaste:[],completedWaste:[],opening:{}},result.state || {},{outlet,month});
     takeId = (closingTake() || state.stockTakes[0])?.id;
+    byId('brand-name').textContent=outlet.replace(/^CHAGEE MY /,'').toLowerCase().replace(/\b\w/g,c=>c.toUpperCase());
+    byId('mast-month').textContent=new Intl.DateTimeFormat('en-GB',{month:'short',year:'numeric'}).format(new Date(month+'-01T12:00:00'));
     syncClosing();
     version = result.version;
     revision = stored = docIndex = 0;
@@ -141,7 +143,7 @@ function syncClosing() { state.counts = closingTake()?.counts ?? {}; }
 function resetFilters() { group = ''; query = ''; limit = 15; }
 function render() {
   reportToken++;
-  const title = {counts:review ? 'Review stock count' : 'Stock count',usage:'Stock Usage',movements:'Stock movements',cogs:'COGS report'};
+  const title = {counts:review ? 'Review stock count' : 'Stock count',usage:'Stock Usage',movements:'Stock movements',cogs:'COGS report',export:'Export'};
   byId('title').textContent = title[tab];
   document.querySelectorAll('#tabs button').forEach(btn => {
     if (btn.dataset.tab === tab) btn.setAttribute('aria-current','page');else btn.removeAttribute('aria-current');
@@ -151,6 +153,7 @@ function render() {
   if (tab === 'usage') renderUsage();
   if (tab === 'movements') renderMovements();
   if (tab === 'cogs') renderCogs();
+  if (tab === 'export' && account.role !== 'staff') renderExport();
 }
 const counted = (id,counts) => Object.values(counts[id] || {}).some(v => v != null);
 function stockProgress(counts = state.counts) {
@@ -344,6 +347,7 @@ function renderPurchases(screen) {
   const photo = field('input',{type:'file',accept:'image/*',hidden:''});
   photo.addEventListener('change',() => { if (photo.files.length) scanPhoto(photo.files[0]); photo.value=''; });
   const scanBtn = editButton('Scan DO photo',() => photo.click());
+  scanBtn.classList.add('primary');
   scanBtn.disabled = !!state.locked || docs.length >= 10;
   const pdf = field('input',{type:'file',accept:'.pdf,application/pdf',hidden:''});
   pdf.addEventListener('change',() => { if (pdf.files.length) scanPhoto(pdf.files[0],true); pdf.value=''; });
@@ -353,7 +357,7 @@ function renderPurchases(screen) {
   const orderLabel = (d,i) => 'DO ' + (i+1) + ' · ' + (d.soNumber ? 'SO ' + d.soNumber : d.reference || d.date);
   const picker = select(docs.map((d,i) => [i,orderLabel(d,i)]),docIndex,index => {docIndex=Number(index);resetFilters();render();});
   if (docs.length) pickerLine.append(label('Delivery order',picker));
-  pickerLine.append(create,scanBtn,upload,photo,pdf); screen.append(pickerLine);
+  pickerLine.append(scanBtn,upload,create,photo,pdf); screen.append(pickerLine);
   if (scanResult) renderScanReview(screen);
   if (!docs.length) {screen.append(paragraph('Add a delivery order to record the quantities received.','empty'));return;}
   const doc = docs[docIndex];
@@ -513,23 +517,45 @@ function renderCogs() {
   }
   screen.append(fold('Opening stock by category (RM)',openGrid),fold('Expired packaging materials',formQuantity('Expired packaging value (RM)','expiredPackaging')));
   screen.append(field('div',{id:'report',class:'block','aria-live':'polite'},'Calculating report…'));
-  const exportBtn = button('Export to Excel',async () => {
+  scheduleReport(0);
+}
+function renderExport() {
+  const screen = byId('screen');
+  const takes = [...state.stockTakes].sort((a,b)=>b.date.localeCompare(a.date));
+  const options = takes.map((t,i)=>[t.id,t.date + (t.monthEnd ? ' · Month end' : '') +
+    (takes.some(other=>other!==t && other.date===t.date) ? ' · Count '+(i+1) : '')]);
+  const picker = select(options,takes[0]?.id);
+  const dateField = label('Stock count date',picker);
+  const hint = paragraph('No stock counts recorded for this month.');
+  const kind = select([['full','Full Excel report'],['count','Stock count only']],'full',update);
+  const exportBtn = button('Download Excel',async () => {
+    const isCount = kind.value==='count';
+    const selected = takes.find(t=>t.id===picker.value);
+    const query = periodQuery() + '&' + new URLSearchParams(isCount ? {kind:'count',take:selected.id} : {kind:'full'});
+    const filename = [isCount?'Stock count':'Operations COGS',state.outlet,isCount?selected.date:state.month].join(' - ') + '.xlsx';
+    kind.disabled=picker.disabled=true;
     exportBtn.disabled=true;
     try {
       await flush();
-      const response = await fetch('/api/export' + periodQuery(),{credentials:'same-origin',cache:'no-store'});
+      const response = await fetch('/api/export' + query,{credentials:'same-origin',cache:'no-store'});
       if (!response.ok) {
         const err = await response.json().catch(() => ({}));
         throw new Error(err.error || 'Could not export this workbook.');
       }
       const url = URL.createObjectURL(await response.blob());
-      const link = field('a',{href:url,download:'Operations COGS - ' + state.outlet.replace(/[^\w -]/g,'') + ' - ' + state.month + '.xlsx'});
+      const link = field('a',{href:url,download:filename});
       document.body.append(link);link.click();link.remove();
       setTimeout(() => URL.revokeObjectURL(url),60000);
-    } catch (err) {showNotice(err.message);} finally {exportBtn.disabled=false;}
+    } catch (err) {showNotice(err.message);} finally {kind.disabled=picker.disabled=false;update();}
   },'primary');
-  if (!staffReadOnly()) screen.append(field('div',{class:'actions'},exportBtn));
-  scheduleReport(0);
+  function update() {
+    const count = kind.value==='count';
+    dateField.hidden = !count || !takes.length;
+    hint.hidden = !count || !!takes.length;
+    exportBtn.disabled = count && !takes.length;
+  }
+  screen.append(field('div',{class:'export-form'},label('Report type',kind),dateField,hint,exportBtn));
+  update();
 }
 let reportTimer;
 function scheduleReport(delay=300) {
@@ -554,7 +580,7 @@ function showReport(report) {
   const details=field('dl',{},stat('Opening stock (B/F)',money(t.opening)),stat('+ Purchases (DO)',money(t.purchases)),stat('+ Transfer In',money(t.transferIn)),stat('− Transfer Out',money(t.transferOut)),stat('− Closing stock (EOM)',money(t.closing)),stat('Total usage',money(t.usage)),stat('Wastage',money(t.wastage) + ' · ' + percent(report.wastagePercent)),stat('Completed waste',money(report.completedWaste)),stat('Average daily usage',money(report.averageDailyUsage)),stat('Stock holding (days)',num(report.stockHoldingDays)));
   if (state.sales != null && state.target != null) details.append(stat('Sales vs target',money(state.sales-state.target)),stat('Target achieved',percent(state.target ? state.sales / state.target * 100 : null)));
   const categoryRows = report.categories.map(c => fold(c.category,field('dl',{},stat('Opening stock',money(c.opening)),stat('Purchases',money(c.purchases)),stat('Transfer In',money(c.transferIn)),stat('Transfer Out',money(c.transferOut)),stat('Closing stock',money(c.closing)),stat('Total usage',money(c.usage)),stat('Wastage',money(c.wastage)))));
-  byId('report').replaceChildren(hero,details,field('div',{class:'block'},heading('By material category'),...categoryRows));
+  byId('report').replaceChildren(details,hero,field('div',{class:'block'},heading('By material category'),...categoryRows));
   if (report.warnings?.length) byId('report').append(fold('Workbook notes',...report.warnings.map(text => paragraph(text))));
 }
 function showLogin(mode,remoteSetup=false) {
@@ -582,6 +608,7 @@ async function startWorkspace() {
   const outlet=byId('outlet');
   outlet.replaceChildren(...catalog.outlets.map(name => new Option(name,name)));
   outlet.value=catalog.defaultOutlet;
+  document.querySelector('[data-tab="export"]').hidden=account.role==='staff';
   outlet.disabled=catalog.outlets.length === 1;
   byId('users-btn').hidden=account.role!=='admin';
   byId('password-screen').hidden=true;
@@ -659,6 +686,7 @@ byId('create-user').elements.role.onchange = event => updateOutletPicker(event.t
 byId('users-btn').onclick=async()=>{
   const form=byId('create-user');
   try{
+    if(menu.open) menu.close();
     await flush();form.reset();updateOutletPicker(form);
     userStatus.textContent='';clearSecret();usersPanel.showModal();await refreshUsers();
   }catch(err){if(usersPanel.open)userStatus.textContent=err.message;else showNotice(err.message);}
@@ -681,6 +709,7 @@ function positionNavigation() {
   if (menu.open) menu.close();
   const parent = mobileWidth.matches ? menu : byId('desktop-menu');
   parent.append(byId('tabs'));
+  (mobileWidth.matches && !byId('workspace').hidden ? menu : document.querySelector('.mast-inner')).append(byId('account-actions'));
   menuToggle.hidden = !mobileWidth.matches || byId('workspace').hidden;
 }
 mobileWidth.addEventListener('change',positionNavigation);
