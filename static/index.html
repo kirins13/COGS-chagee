@@ -13,7 +13,7 @@
   <script defer src="/static/app.js"></script>
 </head>
 <body>
-  <header class="mast"><div class="mast-inner"><button id="menu-toggle" aria-label="Open navigation menu" aria-haspopup="dialog" aria-controls="mobile-menu" aria-expanded="false" hidden><span aria-hidden="true">☰</span> Menu</button><div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><span id="brand-name">Outlet Stock</span></div><span id="mast-month"></span><div id="account-actions"><button id="users-btn" type="button" hidden>Users</button><button id="logout" type="button" hidden>Sign out</button></div></div></header>
+  <header class="mast"><div class="mast-inner"><button id="menu-toggle" aria-label="Open navigation menu" aria-haspopup="dialog" aria-controls="mobile-menu" aria-expanded="false" hidden><span aria-hidden="true">☰</span> Menu</button><div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><span id="brand-name">Outlet Stock</span></div><span id="mast-month"></span><div id="account-actions"><button id="users-btn" type="button" hidden>Users</button><button id="logout" type="button" hidden>Sign out</button><button id="account-password" type="button" hidden>Change password</button></div></div></header>
   <dialog id="mobile-menu" aria-labelledby="menu-title">
     <div class="menu-heading"><strong id="menu-title">Outlet Stock</strong><button id="menu-close" aria-label="Close navigation menu">×</button></div>
   </dialog>
@@ -23,7 +23,6 @@
     <section id="login" class="auth" hidden>
       <div class="auth-title"><h1>Open your stock book</h1><p>Sign in to count stock and manage outlet records.</p></div>
       <form id="login-form"><label>Username<input name="username" autocomplete="username" required></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label><button class="primary" type="submit">Sign in</button></form>
-      <button id="login-password" class="section-btn" type="button" hidden>Change password</button>
     </section>
     <section id="password-screen" class="auth" hidden>
       <h1>Change password</h1><p>Choose a new password of 12 to 256 characters.</p>
@@ -47,7 +46,6 @@
       <div id="users-list"></div>
     </dialog>
     <div id="workspace" hidden>
-      <button id="change-password" class="section-btn" type="button">Change password</button>
       <div class="context"><label>Outlet<select id="outlet"></select></label><label>Month<input id="month" type="month" required></label></div>
       <div id="desktop-menu"><nav id="tabs" aria-label="Workspace views"><button data-tab="counts">Stock count</button><button data-tab="movements">Movements</button><button data-tab="usage">Stock Usage</button><button data-tab="cogs">COGS</button><button data-tab="export" hidden>Export</button></nav></div>
       <div class="title-line"><h1 id="title">Closing stock count</h1><span id="save-status" role="status"></span></div>

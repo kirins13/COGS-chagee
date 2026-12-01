@@ -600,23 +600,8 @@ function showLogin(mode,remoteSetup=false) {
     title.textContent='Open your stock book';desc.textContent=remoteSetup ? 'Complete initial setup on the server computer before signing in here.' : 'Sign in to count stock and manage outlet records.';
     submit.textContent='Sign in';password.minLength=1;password.autocomplete='current-password';
   }
-  const changeFirst = mode==='change-password';
-  if(changeFirst){
-    title.textContent='Change password';
-    desc.textContent='Sign in with your current password to choose a new one.';
-    submit.textContent='Continue';
-  }
-  const toggle=byId('login-password');
-  toggle.hidden=remoteSetup || mode==='setup';
-  toggle.textContent=changeFirst?'Back to sign in':'Change password';
   submit.disabled=remoteSetup;password.disabled=remoteSetup;
 }
-byId('login-password').onclick=()=>{
-  clearNotice();
-  byId('login-form').elements.password.value='';
-  showLogin(authMode==='login'?'change-password':'login');
-  byId('login-form').elements.username.focus();
-};
 async function startWorkspace() {
   catalog=await api('/api/catalog');
   if (!catalog.outlets?.length) throw new Error('The workbook contains no selectable outlets.');
@@ -626,6 +611,7 @@ async function startWorkspace() {
   document.querySelector('[data-tab="export"]').hidden=account.role==='staff';
   outlet.disabled=catalog.outlets.length === 1;
   byId('users-btn').hidden=account.role!=='admin';
+  byId('account-password').hidden=account.role!=='admin';
   byId('password-screen').hidden=true;
   const month=byId('month');month.value=catalog.month || '2026-11';
   byId('login').hidden=true;byId('workspace').hidden=false;byId('boot').hidden=true;byId('logout').hidden=false;
@@ -641,11 +627,15 @@ async function openAccount() {
 }
 function showPassword() {
   byId('login').hidden=true;byId('workspace').hidden=true;byId('boot').hidden=true;
+  byId('account-password').hidden=true;
   byId('users-btn').hidden=true;byId('logout').hidden=false;byId('password-screen').hidden=false;
   byId('cancel-password').hidden=account.mustChangePassword;
   positionNavigation();byId('password-form').elements.current.focus();
 }
-byId('change-password').onclick=async()=>{try{await flush();clearNotice();showPassword();}catch(err){showNotice(err.message);}};
+byId('account-password').onclick=async()=>{
+  if(menu.open) menu.close();
+  try{await flush();clearNotice();showPassword();}catch(err){showNotice(err.message);}
+};
 byId('cancel-password').onclick=()=>{byId('password-form').reset();location.reload();};
 byId('password-form').onsubmit=async event=>{
   event.preventDefault();
@@ -752,22 +742,8 @@ byId('login-form').addEventListener('submit',async event => {
   event.preventDefault();
   const form=event.currentTarget;
   const submit=form.querySelector('button');submit.disabled=true;
-  const changeFirst=authMode==='change-password';
-  const toggle=byId('login-password');
-  toggle.disabled=true;
-  try {
-    clearNotice();
-    const password=form.elements.password.value;
-    await api('/api/' + (changeFirst?'login':authMode),'POST',{username:form.elements.username.value,password});
-    form.reset();
-    if(changeFirst){
-      account=await api('/api/session');
-      showPassword();
-      const fields=byId('password-form').elements;
-      fields.current.value=password;
-      fields.newPassword.focus();
-    }else await openAccount();
-  }catch (err) {showNotice(err.message);}finally{toggle.disabled=false;submit.disabled=false;}
+  try {clearNotice();await api('/api/' + authMode,'POST',{username:form.elements.username.value,password:form.elements.password.value});form.reset();await openAccount();}
+  catch (err) {showNotice(err.message);}finally{submit.disabled=false;}
 });
 byId('logout').addEventListener('click',async () => {
   try {await flush();await api('/api/logout','POST',{});location.reload();}catch(err){showNotice(err.message);}
