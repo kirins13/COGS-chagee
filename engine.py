@@ -12,6 +12,7 @@ import os
 import re
 import zipfile
 from collections import defaultdict
+from copy import deepcopy
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
@@ -205,42 +206,39 @@ def calculate(template,state):
     for item in inventory.values():
         category=item["category"]
         category_starts[category]=min(category_starts.get(category,item["doRow"]),item["doRow"])
-    for k,doc in enumerate(records(state.get("purchases",[]),"Monthly purchase documents",10),7):
+    next_column=defaultdict(lambda: 8)
+    documents=records(state.get("purchases",[]),"Monthly purchase documents",10)
+    dated_orders=[]
+    for doc in documents:
         mapping(doc,"Purchase")
         date_text=doc.get("date")
         if not isinstance(date_text,str) or not re.fullmatch(month+r"-\d{2}",date_text):
             raise ValueError("Delivery date must be in the selected month.")
         received=date.fromisoformat(date_text)
         ref=text_value(doc.get("reference","") or "","Document reference",128)
-        # Older orders used the single reference field for the workbook's SO row.
         so_number=text_value(doc.get("soNumber",ref),"SO number",128).strip()
-        col=get_column_letter(k)
+        dated_orders.append((received,so_number,mapping(doc.get("items",{}),"Delivery quantities")))
+    for received,so_number,items in sorted(dated_orders,key=lambda order:order[0]):
         entered_categories=set()
-        for sku,v in mapping(doc.get("items",{}),"Delivery quantities").items():
+        for sku,v in items.items():
             if sku not in inventory:
                 raise ValueError("Unknown purchase item.")
             item=inventory[sku]
+            category=item["category"]
             qty=number(v,"Received quantity")
-            entered_categories.add(item["category"])
+            entered_categories.add(category)
             cost=qty*item["purchasePrice"]
-            lines[item["category"]]["purchases"]+=cost
-            edits[DO][col+str(item["doRow"])]=qty
-            doc_values[item["doRow"]]+=cost
+            lines[category]["purchases"]+=cost
+            col=get_column_letter(next_column[category])
+            edits[DO][col+str(purchase_row(item["doRow"]))]=qty
+            doc_values[purchase_row(item["doRow"])]+=cost
         for category in entered_categories:
-            start=category_starts[category]
-            if start in (6,119,131):
-                edits[DO][col+str(start-2)]=so_number or None
-                edits[DO][col+str(start-1)]=received
-            else:
-                # These categories share one header in the original template.
-                # Keep item rows/formulas in place and label the actual category.
-                details_col=get_column_letter(k+12)
-                edits[DO]["R"+str(start)]="SO number"
-                edits[DO]["R"+str(start+1)]="Date received"
-                edits[DO][details_col+"137"]="DO "+str(k-6)+" ("+col+")"
-                edits[DO][details_col+str(start)]=so_number or None
-                edits[DO][details_col+str(start+1)]=received
-    caches[DO].update({"Q"+str(n):v for n,v in doc_values.items()})
+            start=purchase_row(category_starts[category])
+            col=get_column_letter(next_column[category])
+            edits[DO][col+str(start-2)]=so_number or None
+            edits[DO][col+str(start-1)]=received
+            next_column[category]+=1
+    caches[DO].update({"R"+str(n):v for n,v in doc_values.items()})
     complete_waste=0
     for key,sheet in (("rawWaste",RAW),("completedWaste",FINISHED)):
         items={i["id"]:i for i in meta[key]}
@@ -290,9 +288,9 @@ def calculate(template,state):
             caches["COGS"]["J"+n]=line["wastage"]/sales if sales else None
         for sheet,metric,base in ((DO,"purchases",244),(EOM,"closing",235),("Transfer In","transferIn",235),("Transfer Out","transferOut",235)):
             sr=base+(9 if index==7 else index)
-            caches[sheet]["C"+str(sr)]=line[metric]
+            caches[sheet]["C"+str(purchase_row(sr) if sheet==DO else sr)]=line[metric]
     for sheet,metric,n in ((DO,"purchases",251),(EOM,"closing",242),("Transfer In","transferIn",242),("Transfer Out","transferOut",242)):
-        caches[sheet]["C"+str(n)]=sum(l[metric] for k,l in lines.items() if k!="A&P (Merchandise)")
+        caches[sheet]["C"+str(purchase_row(n) if sheet==DO else n)]=sum(l[metric] for k,l in lines.items() if k!="A&P (Merchandise)")
     totals={metric:sum(l[metric] for l in lines.values()) for metric in metrics}
     totals["wastage"]+=complete_waste
     daily_usage=totals["usage"]/days
@@ -316,16 +314,83 @@ def report(template,state):
     return calculate(template,state)[0]
 
 
-def patch_sheet(data, values, caches, daily_divisor=None):
+# These four category blocks follow Jam/Syrup without their own headers in the template.
+EXTRA_PURCHASE_HEADERS = (147, 152, 206, 221)
+
+
+def purchase_row(row):
+    return row + 2 * sum(start <= row for start in EXTRA_PURCHASE_HEADERS)
+
+
+def purchase_ref(ref):
+    col, row = re.fullmatch(r"([A-Z]+)([0-9]+)", ref).groups()
+    return ("R" if col == "Q" else col) + str(purchase_row(int(row)))
+
+
+def layout_purchase_sheet(data):
+    root = ET.fromstring(data)
+    sheet = root.find(XML+"sheetData")
+    header = [deepcopy(sheet.find(f"{XML}row[@r='{n}']")) for n in (136,137)]
+    original_rows = list(sheet)
+    def position(row, dest):
+        row.set("r",str(dest))
+        row.attrib.pop("spans",None)
+        for cell in list(row.findall(XML+"c")):
+            col = re.match(r"[A-Z]+",cell.get("r"))[0]
+            if col == "P":
+                # Copy the final DO slot's formatting for the tenth document.
+                slot = ET.Element(XML+"c",r="Q"+str(dest),s=cell.get("s","0"))
+                row.insert(row.index(cell)+1,slot)
+            cell.set("r",("R" if col=="Q" else col)+str(dest))
+    for row in original_rows:
+        n = int(row.get("r"))
+        dest = purchase_row(n)
+        if n in EXTRA_PURCHASE_HEADERS:
+            for offset, source in enumerate(header):
+                copy = deepcopy(source)
+                position(copy,dest-2+offset)
+                sheet.insert(sheet.index(row),copy)
+        position(row,dest)
+        for cell in row.findall(XML+"c"):
+            formula = cell.find(XML+"f")
+            if formula is None:
+                continue
+            formula.attrib.clear()
+            if cell.get("r").startswith("R"):
+                formula.text = f"SUM(H{dest}:Q{dest})*E{dest}"
+            elif n==251:
+                formula.text = f"SUM(C{purchase_row(244)}:C{purchase_row(250)})"
+            else:
+                end = purchase_row(240)
+                formula.text = f"SUMIF($F$5:$F${end},B{dest},$R$5:$R${end})"
+    for col in root.find(XML+"cols"):
+        for key in ("min","max"):
+            value=int(col.get(key))
+            if 16 <= value < 16384:
+                col.set(key,str(value+1))
+    root.find(XML+"dimension").set("ref",f"A2:R{purchase_row(254)}")
+    root.find(".//"+XML+"mergeCell").set("ref","G3:Q3")
+    return ET.tostring(root,encoding="UTF-8")
+
+
+def purchase_date_style(data):
     root=ET.fromstring(data)
-    if any(re.fullmatch(r"R\d+", ref) for ref in values):
-        root.find(XML+"dimension").set("ref","A2:AB254")
-        columns=root.find(XML+"cols")
-        tail=columns.find(f"{XML}col[@min='18']")
-        if tail is not None:
-            tail.set("min","29")
-            columns.insert(columns.index(tail), ET.Element(XML+"col",
-                           min="18",max="28",width="23",customWidth="1",style=tail.get("style","0")))
+    formats=root.find(XML+"numFmts")
+    number_id=max([163]+[int(f.get("numFmtId")) for f in formats])+1
+    ET.SubElement(formats,XML+"numFmt",numFmtId=str(number_id),formatCode="dd/mm/yyyy")
+    formats.set("count",str(len(formats)))
+    styles=root.find(XML+"cellXfs")
+    style=deepcopy(styles[131])  # Date header in H5 of the source template.
+    style.set("numFmtId",str(number_id))
+    style.set("applyNumberFormat","1")
+    index=len(styles)
+    styles.append(style)
+    styles.set("count",str(len(styles)))
+    return ET.tostring(root,encoding="UTF-8"),str(index)
+
+
+def patch_sheet(data, values, caches, daily_divisor=None, date_style=None):
+    root=ET.fromstring(data)
     sheet_data=root.find(XML+"sheetData")
     rows={int(row.get("r")):row for row in sheet_data}
     def cell_at(ref):
@@ -351,6 +416,8 @@ def patch_sheet(data, values, caches, daily_divisor=None):
             cell.remove(child)
         cell.attrib.pop("t",None)
         if isinstance(value,date):
+            if date_style is not None:
+                cell.set("s",date_style)
             # ISO dates stay human-readable even in template slots formatted General.
             cell.set("t","d")
             ET.SubElement(cell,XML+"v").text=value.isoformat()+"T00:00:00"
@@ -383,11 +450,21 @@ def export(template,state):
     _,values,caches,days=calculate(template,state)
     output=io.BytesIO()
     with zipfile.ZipFile(template) as original, zipfile.ZipFile(output,"w") as result:
+        styles,date_style=purchase_date_style(original.read("xl/styles.xml"))
         for info in original.infolist():
             data=original.read(info)
             match=re.fullmatch(r"xl/worksheets/sheet([1-9]).xml",info.filename)
             if match:
                 sheet=SHEETS[int(match.group(1))-1]
+                if sheet==DO:
+                    data=layout_purchase_sheet(data)
+                elif sheet=="COGS":
+                    root=ET.fromstring(data)
+                    for formula in root.iter(XML+"f"):
+                        if formula.text and formula.text.startswith("'Purchase (DO)'!C"):
+                            ref=formula.text.split("!")[1]
+                            formula.text="'Purchase (DO)'!"+purchase_ref(ref)
+                    data=ET.tostring(root,encoding="UTF-8")
                 if sheet=="list":
                     listing=ET.fromstring(data)
                     for cell in listing.iter(XML+"c"):
@@ -396,12 +473,26 @@ def export(template,state):
                             values[sheet][address]=None
                     values[sheet]["B5"]=state["outlet"]
                 if values[sheet] or caches[sheet]:
-                    data=patch_sheet(data,values[sheet],caches[sheet],days if sheet=="COGS" else None)
+                    data=patch_sheet(data,values[sheet],caches[sheet],days if sheet=="COGS" else None,
+                                     date_style if sheet==DO else None)
             elif info.filename=="xl/workbook.xml":
                 root=ET.fromstring(data)
+                for name in root.iter(XML+"definedName"):
+                    if name.text and name.text.startswith("'Purchase (DO)'!"):
+                        name.text=name.text.replace("$Q$240","$R$"+str(purchase_row(240)))
                 calc=root.find(XML+"calcPr")
                 calc.set("fullCalcOnLoad","1")
                 calc.set("calcMode","auto")
                 data=ET.tostring(root,encoding="UTF-8",xml_declaration=True,standalone=True)
+            elif info.filename=="xl/styles.xml":
+                data=styles
+            elif info.filename=="xl/calcChain.xml":
+                root=ET.fromstring(data)
+                sheet_id=None
+                for cell in root:
+                    sheet_id=cell.get("i",sheet_id)
+                    if sheet_id=="12":
+                        cell.set("r",purchase_ref(cell.get("r")))
+                data=ET.tostring(root,encoding="UTF-8")
             result.writestr(info,data)
     return output.getvalue()
