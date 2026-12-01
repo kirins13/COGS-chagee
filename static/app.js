@@ -600,8 +600,23 @@ function showLogin(mode,remoteSetup=false) {
     title.textContent='Open your stock book';desc.textContent=remoteSetup ? 'Complete initial setup on the server computer before signing in here.' : 'Sign in to count stock and manage outlet records.';
     submit.textContent='Sign in';password.minLength=1;password.autocomplete='current-password';
   }
+  const changeFirst = mode==='change-password';
+  if(changeFirst){
+    title.textContent='Change password';
+    desc.textContent='Sign in with your current password to choose a new one.';
+    submit.textContent='Continue';
+  }
+  const toggle=byId('login-password');
+  toggle.hidden=remoteSetup || mode==='setup';
+  toggle.textContent=changeFirst?'Back to sign in':'Change password';
   submit.disabled=remoteSetup;password.disabled=remoteSetup;
 }
+byId('login-password').onclick=()=>{
+  clearNotice();
+  byId('login-form').elements.password.value='';
+  showLogin(authMode==='login'?'change-password':'login');
+  byId('login-form').elements.username.focus();
+};
 async function startWorkspace() {
   catalog=await api('/api/catalog');
   if (!catalog.outlets?.length) throw new Error('The workbook contains no selectable outlets.');
@@ -737,8 +752,22 @@ byId('login-form').addEventListener('submit',async event => {
   event.preventDefault();
   const form=event.currentTarget;
   const submit=form.querySelector('button');submit.disabled=true;
-  try {clearNotice();await api('/api/' + authMode,'POST',{username:form.elements.username.value,password:form.elements.password.value});form.reset();await openAccount();}
-  catch (err) {showNotice(err.message);}finally{submit.disabled=false;}
+  const changeFirst=authMode==='change-password';
+  const toggle=byId('login-password');
+  toggle.disabled=true;
+  try {
+    clearNotice();
+    const password=form.elements.password.value;
+    await api('/api/' + (changeFirst?'login':authMode),'POST',{username:form.elements.username.value,password});
+    form.reset();
+    if(changeFirst){
+      account=await api('/api/session');
+      showPassword();
+      const fields=byId('password-form').elements;
+      fields.current.value=password;
+      fields.newPassword.focus();
+    }else await openAccount();
+  }catch (err) {showNotice(err.message);}finally{toggle.disabled=false;submit.disabled=false;}
 });
 byId('logout').addEventListener('click',async () => {
   try {await flush();await api('/api/logout','POST',{});location.reload();}catch(err){showNotice(err.message);}
