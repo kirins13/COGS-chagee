@@ -343,12 +343,12 @@ function renderPurchases(screen) {
     docIndex = docs.length - 1;
     resetFilters();touch();render();
   });
-  create.disabled = !!state.locked || docs.length >= 10;
+  create.disabled = !!state.locked || docs.length >= 20;
   const photo = field('input',{type:'file',accept:'image/*',hidden:''});
   photo.addEventListener('change',() => { if (photo.files.length) scanPhoto(photo.files[0]); photo.value=''; });
   const scanBtn = editButton('Scan DO photo',() => photo.click());
   scanBtn.classList.add('primary');
-  scanBtn.disabled = !!state.locked || docs.length >= 10;
+  scanBtn.disabled = !!state.locked || docs.length >= 20;
   const pdf = field('input',{type:'file',accept:'.pdf,application/pdf',hidden:''});
   pdf.addEventListener('change',() => { if (pdf.files.length) scanPhoto(pdf.files[0],true); pdf.value=''; });
   const upload = editButton('Upload DO PDF',() => pdf.click());

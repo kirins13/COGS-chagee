@@ -208,7 +208,7 @@ def calculate(template,state):
         category=item["category"]
         category_starts[category]=min(category_starts.get(category,item["doRow"]),item["doRow"])
     next_column=defaultdict(lambda: 8)
-    documents=records(state.get("purchases",[]),"Monthly purchase documents",10)
+    documents=records(state.get("purchases",[]),"Monthly purchase documents",20)
     dated_orders=[]
     for doc in documents:
         mapping(doc,"Purchase")
