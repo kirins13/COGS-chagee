@@ -446,7 +446,7 @@ function renderScanReview(screen) {
   const date = field('input',{type:'date',min:state.month+'-01',max:state.month+'-'+periodEnd(),required:''});
   date.value = inMonth ? result.date : defaultDate();
   date.disabled = !!state.locked;
-  const so = field('input',{type:'text',value:result.doNumber || '',placeholder:'Enter SO number',maxlength:128,autocomplete:'off'});
+  const so = field('input',{type:'text',value:result.soNumber || '',placeholder:'Enter SO number',maxlength:128,autocomplete:'off'});
   if (result.date && !inMonth) panel.append(paragraph('The photo shows ' + result.date + ', outside ' + state.month + '. The date below is set to this month — change it if the delivery was in ' + state.month + '.'));
   panel.append(field('div',{class:'twocol block'},label('Date received',date),label('SO number',so)));
   const itemOptions = [['','Choose item'],...catalog.items.map(item => [item.id,item.name + ' · ' + item.unit])];

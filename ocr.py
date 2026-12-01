@@ -18,9 +18,13 @@ DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 PROMPT = (
     "Read all pages of this delivery order. Return only the delivery details as JSON: "
-    "the supplier name, the delivery order or DO number, the delivery date as YYYY-MM-DD, "
+    "the supplier name, the SO / Purchase Order number, the delivery date as YYYY-MM-DD, "
     "and every delivered item line with its name exactly as printed, quantity as a number, "
     "unit as printed, unit price as a number, and line amount as a number. "
+    "For soNumber, copy the value from the field labelled 'SO No', 'P/O No', 'Po No' "
+    "or 'Purchase Order No', whichever the form uses. Do not use 'DO No' or 'D/O No', "
+    "or the supplier's header 'No.' (for example SO-168067). If the SO / Purchase Order "
+    "field is missing, blank or unreadable, leave soNumber null. "
     "Use null for any value that is not visible. "
     "Do not include headers, totals, tax, discounts, or signature lines as items."
 )
@@ -29,7 +33,7 @@ SCHEMA = {
     "type": "OBJECT",
     "properties": {
         "supplier": {"type": "STRING"},
-        "doNumber": {"type": "STRING"},
+        "soNumber": {"type": "STRING", "nullable": True},
         "date": {"type": "STRING"},
         "lines": {
             "type": "ARRAY",
@@ -170,9 +174,13 @@ def read_delivery_order(data_url, api_key, items, aliases=None):
             "learned": learned,
         })
     date = _text(parsed.get("date"), 10)
+    raw_so = parsed.get("soNumber")
+    so_number = raw_so.strip() if isinstance(raw_so, str) else ""
+    if re.fullmatch(r"\d{4}-\d{4}", so_number):
+        so_number = "100-SO-" + so_number
     return {
         "supplier": _text(parsed.get("supplier"), 128),
-        "doNumber": _text(parsed.get("doNumber"), 128),
+        "soNumber": so_number or None,
         "date": date if date and DATE_PATTERN.match(date) else None,
         "lines": lines,
     }
