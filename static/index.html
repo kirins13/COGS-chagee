@@ -3,54 +3,210 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#103e30">
+  <meta name="theme-color" content="#0D3B2E">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" sizes="180x180" href="/static/outlet-icon.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Outlet Stock">
-  <title>Outlet Stock</title>
+  <title>Outlet Stock — CHAGEE Operations</title>
   <link rel="stylesheet" href="/static/style.css">
-  <script defer src="/static/app.js"></script>
+  <script type="module" src="/static/js/main.js"></script>
 </head>
 <body>
-  <header class="mast"><div class="mast-inner"><button id="menu-toggle" aria-label="Open navigation menu" aria-haspopup="dialog" aria-controls="mobile-menu" aria-expanded="false" hidden><span aria-hidden="true">☰</span> Menu</button><div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><span id="brand-name">Outlet Stock</span></div><span id="mast-month"></span><div id="account-actions"><button id="users-btn" type="button" hidden>Users</button><button id="logout" type="button" hidden>Sign out</button><button id="account-password" type="button" hidden>Change password</button></div></div></header>
-  <dialog id="mobile-menu" aria-labelledby="menu-title">
-    <div class="menu-heading"><strong id="menu-title">Outlet Stock</strong><button id="menu-close" aria-label="Close navigation menu">×</button></div>
-  </dialog>
-  <main>
-    <div id="notice" role="alert" hidden></div>
-    <p id="boot" role="status">Opening workspaceâ€¦</p>
-    <section id="login" class="auth" hidden>
-      <div class="auth-title"><h1>Open your stock book</h1><p>Sign in to count stock and manage outlet records.</p></div>
-      <form id="login-form"><label>Username<input name="username" autocomplete="username" required></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label><button class="primary" type="submit">Sign in</button></form>
-    </section>
-    <section id="password-screen" class="auth" hidden>
-      <h1>Change password</h1><p>Choose a new password of 12 to 256 characters.</p>
-      <form id="password-form">
-        <label>Current password<input name="current" type="password" autocomplete="current-password" required></label>
-        <label>New password<input name="newPassword" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
-        <button type="submit" class="primary">Save password</button>
-        <button id="cancel-password" type="button">Back to workspace</button>
-      </form>
-    </section>
-    <dialog id="users-panel" aria-labelledby="users-title">
-      <div class="section-line"><h2 id="users-title">Outlet users</h2><button id="close-users" type="button">Close</button></div>
-      <p id="user-status" role="status"></p>
-      <form id="create-user" class="block">
-        <label>New username<input name="username" required minlength="3" maxlength="64" autocomplete="off"></label>
-        <label>Role<select name="role"><option value="staff">Staff</option><option value="supervisor" selected>Supervisor</option><option value="area_manager">Area Manager</option></select></label>
-        <label><span id="assignment-label">Assigned outlet</span><select name="outlet" required></select></label>
-        <button type="submit">Create outlet account</button>
-      </form>
-      <section id="temporary-secret" hidden><label>Temporary password · share privately<input readonly autocomplete="off"></label><button id="dismiss-secret" type="button">Dismiss</button></section>
-      <div id="users-list"></div>
-    </dialog>
-    <div id="workspace" hidden>
-      <div class="context"><label>Outlet<select id="outlet"></select></label><label>Month<input id="month" type="month" required></label></div>
-      <div id="desktop-menu"><nav id="tabs" aria-label="Workspace views"><button data-tab="counts">Stock count</button><button data-tab="movements">Movements</button><button data-tab="usage">Stock Usage</button><button data-tab="cogs">COGS</button><button data-tab="export" hidden>Export</button></nav></div>
-      <div class="title-line"><h1 id="title">Closing stock count</h1><span id="save-status" role="status"></span></div>
-      <div id="recovery" hidden></div>
-      <div id="screen"></div>
+  <!-- Boot / Global Notification Layer -->
+  <div id="boot-screen" class="center-shell">
+    <div class="auth-card boot-card">
+      <div class="brand-lockup">
+        <span class="brand-seal" aria-hidden="true">C</span>
+        <div>
+          <div class="brand-title">Outlet Stock</div>
+          <div class="brand-sub">CHAGEE Operations</div>
+        </div>
+      </div>
+      <p id="boot" role="status" class="muted">Opening workspace…</p>
+      <div id="boot-error" class="alert alert-danger" role="alert" hidden></div>
     </div>
-  </main>
-</body></html>
+  </div>
+
+  <!-- Login / Initial Owner Setup -->
+  <section id="login" class="center-shell" hidden>
+    <div class="auth-card">
+      <div class="brand-lockup">
+        <span class="brand-seal" aria-hidden="true">C</span>
+        <div>
+          <div class="brand-title">Outlet Stock</div>
+          <div class="brand-sub">CHAGEE Operations Ledger</div>
+        </div>
+      </div>
+      <div class="auth-head">
+        <h1 id="login-title">Sign in to Outlet Stock</h1>
+        <p id="login-desc" class="muted">Enter your outlet account credentials to count stock, scan delivery orders, and track COGS.</p>
+      </div>
+      <div id="login-notice" class="alert alert-warning" role="alert" hidden></div>
+      <form id="login-form" class="stack-md">
+        <label class="field">
+          <span>Username</span>
+          <input name="username" autocomplete="username" required>
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <button id="login-submit" class="btn btn-primary btn-full" type="submit">Sign in</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- Change Password (All Roles + Mandatory Temp Password Change) -->
+  <section id="password-screen" class="center-shell" hidden>
+    <div class="auth-card">
+      <div class="brand-lockup">
+        <span class="brand-seal" aria-hidden="true">C</span>
+        <div>
+          <div class="brand-title">Outlet Stock</div>
+          <div class="brand-sub">Account Security</div>
+        </div>
+      </div>
+      <div class="auth-head">
+        <h1>Change password</h1>
+        <p id="password-desc" class="muted">Choose a new password of 12 to 256 characters. All other active sessions will be signed out.</p>
+      </div>
+      <div id="password-notice" class="alert alert-warning" role="alert" hidden></div>
+      <form id="password-form" class="stack-md">
+        <label class="field">
+          <span>Current password</span>
+          <input name="current" type="password" autocomplete="current-password" required>
+        </label>
+        <label class="field">
+          <span>New password</span>
+          <input name="newPassword" type="password" autocomplete="new-password" minlength="12" maxlength="256" required>
+        </label>
+        <div class="row-actions">
+          <button type="submit" class="btn btn-primary">Save password</button>
+          <button id="cancel-password" type="button" class="btn btn-secondary">Back to workspace</button>
+          <button id="password-logout" type="button" class="btn btn-ghost">Sign out</button>
+        </div>
+      </form>
+    </div>
+  </section>
+
+  <!-- Main Authenticated Application Shell -->
+  <div id="workspace" class="app-shell" hidden>
+    <!-- Desktop Persistent Pine Rail -->
+    <aside class="rail" aria-label="Workspace navigation">
+      <div class="rail-top">
+        <div class="rail-brand">
+          <span class="brand-seal brand-seal-rail" aria-hidden="true">C</span>
+          <div class="min-w-0">
+            <div class="rail-brand-title">Outlet Stock</div>
+            <div class="rail-brand-sub">CHAGEE Operations</div>
+          </div>
+        </div>
+
+        <div class="rail-context">
+          <div id="rail-outlet-mount" class="outlet-picker-host"></div>
+          <label class="rail-field">
+            <span>Reporting month</span>
+            <input id="month-desktop" type="month" required>
+          </label>
+        </div>
+
+        <nav id="rail-nav" class="rail-nav" aria-label="Primary views"></nav>
+      </div>
+
+      <div class="rail-footer">
+        <div class="rail-user">
+          <div id="rail-username" class="rail-username"></div>
+          <div id="rail-role" class="rail-role"></div>
+        </div>
+        <div class="rail-footer-actions">
+          <button id="rail-change-pw" type="button" class="btn-rail-sub">Change password</button>
+          <button id="rail-logout" type="button" class="btn-rail-out">Sign out</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Right Pane (Desktop) / Full Viewport (Mobile) -->
+    <div class="main-column">
+      <!-- Mobile Compact Top Header -->
+      <header class="mobile-mast">
+        <div class="mobile-mast-main">
+          <div class="min-w-0">
+            <div id="mobile-outlet-title" class="mobile-outlet-title">Outlet Stock</div>
+            <div id="mobile-period-sub" class="mobile-period-sub tabular"></div>
+          </div>
+          <div class="mobile-mast-controls">
+            <div id="mobile-outlet-mount" class="outlet-picker-host"></div>
+            <button id="mobile-more-btn" type="button" class="btn-mobile-icon" aria-label="Period and account menu">Menu</button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Desktop Sticky Top Period Ribbon -->
+      <header class="top-ribbon">
+        <div class="top-ribbon-left">
+          <span id="ribbon-outlet" class="ribbon-outlet"></span>
+          <span id="ribbon-month" class="ribbon-month tabular"></span>
+          <span id="ribbon-status-badge" class="badge"></span>
+        </div>
+        <div class="top-ribbon-right">
+          <span id="save-dot" class="status-dot" aria-hidden="true"></span>
+          <span id="save-status" role="status" class="save-status tabular">Saved</span>
+        </div>
+      </header>
+
+      <!-- Workspace Content Container -->
+      <main class="content-area">
+        <div id="notice" class="alert alert-warning" role="alert" hidden></div>
+        <div id="recovery" class="alert alert-danger" role="alert" hidden></div>
+        <div id="screen"></div>
+      </main>
+
+      <!-- Mobile Thumb-Zone Bottom Navigation Bar -->
+      <nav id="mobile-bottom-nav" class="bottom-nav" aria-label="Mobile views"></nav>
+    </div>
+  </div>
+
+  <!-- Mobile Utility Sheet (Month Picker, Account, Change Password, Sign Out) -->
+  <dialog id="mobile-sheet" class="app-dialog sheet-dialog" aria-labelledby="mobile-sheet-title">
+    <div class="dialog-header">
+      <h2 id="mobile-sheet-title">Period & Account</h2>
+      <button id="mobile-sheet-close" type="button" class="btn btn-ghost btn-sm">Close</button>
+    </div>
+    <div class="dialog-body stack-md">
+      <label class="field">
+        <span>Reporting month</span>
+        <input id="month-mobile" type="month" required>
+      </label>
+      <div class="sheet-account-box">
+        <div id="mobile-username" class="strong"></div>
+        <div id="mobile-role" class="muted text-xs"></div>
+      </div>
+      <div class="stack-sm">
+        <button id="mobile-users-btn" type="button" class="btn btn-secondary btn-full" hidden>Users & Access</button>
+        <button id="mobile-export-btn" type="button" class="btn btn-secondary btn-full" hidden>Export & Audit Log</button>
+        <button id="mobile-change-pw" type="button" class="btn btn-secondary btn-full">Change password</button>
+        <button id="mobile-logout" type="button" class="btn btn-danger-outline btn-full">Sign out</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Accessible In-App Confirmation / Prompt Modal (Zero window.confirm/prompt) -->
+  <dialog id="app-modal" class="app-dialog" aria-labelledby="app-modal-title">
+    <div class="dialog-header">
+      <h2 id="app-modal-title">Confirm</h2>
+    </div>
+    <form id="app-modal-form" method="dialog" class="dialog-body stack-md">
+      <p id="app-modal-message" class="muted"></p>
+      <label id="app-modal-input-wrap" class="field" hidden>
+        <span id="app-modal-input-label">Reason</span>
+        <input id="app-modal-input" type="text" maxlength="200" autocomplete="off">
+      </label>
+      <div class="dialog-actions">
+        <button id="app-modal-cancel" type="button" class="btn btn-secondary">Cancel</button>
+        <button id="app-modal-confirm" type="submit" class="btn btn-primary">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
